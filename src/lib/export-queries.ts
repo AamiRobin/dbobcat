@@ -30,6 +30,11 @@ export function pickOpenPath(filters: FileDialogFilter[]): Promise<string | null
   return ipc<string | null>("pick_open_path", { filters });
 }
 
+/** Native directory picker (per-object SQL dump output directory). */
+export function pickFolder(): Promise<string | null> {
+  return ipc<string | null>("pick_folder", {});
+}
+
 /** Filter presets per export format (kept next to the format enum). */
 export function formatFilters(format: ExportFormat): FileDialogFilter[] {
   const map: Record<ExportFormat, [string, string[]]> = {
@@ -151,6 +156,7 @@ export function defaultSqlDumpOptions(dbs: string[]): SqlDumpOptions {
     dataStatement: "insert",
     truncateBefore: false,
     hexBlobs: false,
+    perTableFiles: false,
   };
 }
 

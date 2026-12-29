@@ -41,7 +41,12 @@ pub async fn run_stdio_with_dir(data_dir: PathBuf) -> Result<()> {
         return Ok(()); // a client connecting to nothing should not error-loop
     }
     let ctx = McpCtx::new(data_dir);
-    run_loop(&ctx, &mut std::io::stdin().lock(), &mut std::io::stdout().lock()).await
+    run_loop(
+        &ctx,
+        &mut std::io::stdin().lock(),
+        &mut std::io::stdout().lock(),
+    )
+    .await
 }
 
 /// Default entry: use the standard app data directory, or the `DBOBCAT_DATA_DIR`
@@ -81,7 +86,6 @@ pub async fn run_loop<R: std::io::BufRead, W: Write>(
     }
 }
 
-
 /// Handle one incoming line. Returns the response JSON (without newline),
 /// or `None` for notifications / malformed-but-id-less frames.
 pub async fn handle_message(ctx: &McpCtx, line: &str) -> Option<String> {
@@ -94,7 +98,10 @@ pub async fn handle_message(ctx: &McpCtx, line: &str) -> Option<String> {
         }
     };
 
-    let method = msg.get("method").and_then(Value::as_str).map(str::to_string);
+    let method = msg
+        .get("method")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let id = msg.get("id").cloned();
     let params = msg.get("params").cloned().unwrap_or(json!({}));
 
@@ -118,7 +125,11 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 
-async fn dispatch(ctx: &McpCtx, method: &str, params: &Value) -> std::result::Result<Value, RpcError> {
+async fn dispatch(
+    ctx: &McpCtx,
+    method: &str,
+    params: &Value,
+) -> std::result::Result<Value, RpcError> {
     match method {
         "initialize" => {
             // Echo the client's version only when we actually support it;
@@ -171,7 +182,9 @@ async fn dispatch(ctx: &McpCtx, method: &str, params: &Value) -> std::result::Re
         "notifications/initialized" | "notifications/cancelled" => Ok(json!({})),
         other => Err((
             METHOD_NOT_FOUND,
-            format!("method {other:?} not found (supported: initialize, ping, tools/list, tools/call)"),
+            format!(
+                "method {other:?} not found (supported: initialize, ping, tools/list, tools/call)"
+            ),
         )),
     }
 }
@@ -198,9 +211,12 @@ mod tests {
     #[tokio::test]
     async fn notifications_produce_no_response() {
         let ctx = McpCtx::new(std::env::temp_dir());
-        assert!(handle_message(&ctx, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
-            .await
-            .is_none());
+        assert!(handle_message(
+            &ctx,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+        )
+        .await
+        .is_none());
     }
 
     #[tokio::test]
@@ -220,12 +236,9 @@ mod tests {
     #[tokio::test]
     async fn tools_list_lists_readonly_suite() {
         let ctx = McpCtx::new(std::env::temp_dir());
-        let response = handle_message(
-            &ctx,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
-        )
-        .await
-        .unwrap();
+        let response = handle_message(&ctx, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+            .await
+            .unwrap();
         let v: Value = serde_json::from_str(&response).unwrap();
         let names: Vec<&str> = v["result"]["tools"]
             .as_array()
@@ -233,14 +246,17 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, [
-            "dbobcat_list_connections",
-            "dbobcat_list_databases",
-            "dbobcat_list_tables",
-            "dbobcat_describe_table",
-            "dbobcat_get_schema_context",
-            "dbobcat_query",
-        ]);
+        assert_eq!(
+            names,
+            [
+                "dbobcat_list_connections",
+                "dbobcat_list_databases",
+                "dbobcat_list_tables",
+                "dbobcat_describe_table",
+                "dbobcat_get_schema_context",
+                "dbobcat_query",
+            ]
+        );
     }
 
     #[tokio::test]
@@ -257,7 +273,12 @@ mod tests {
         let v: Value = serde_json::from_str(&response).unwrap();
         assert_eq!(v["result"]["isError"], true);
         let text = v["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("disabled") || text.contains("not allowed") || text.contains("cannot read"), "{text}");
+        assert!(
+            text.contains("disabled")
+                || text.contains("not allowed")
+                || text.contains("cannot read"),
+            "{text}"
+        );
     }
 
     #[tokio::test]
@@ -276,14 +297,12 @@ mod tests {
     #[tokio::test]
     async fn stdio_loop_round_trips_frames() {
         let ctx = McpCtx::new(std::env::temp_dir());
-        let mut input = std::io::Cursor::new(
-            concat!(
-                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
-                "\n",
-                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
-                "not json at all\n",
-            ),
-        );
+        let mut input = std::io::Cursor::new(concat!(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+            "\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
+            "not json at all\n",
+        ));
         let mut output: Vec<u8> = Vec::new();
         run_loop(&ctx, &mut input, &mut output).await.unwrap();
         let out = String::from_utf8(output).unwrap();

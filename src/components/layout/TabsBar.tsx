@@ -21,6 +21,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { useConnectionStore } from "@/stores/connection";
 import { useTabsStore, type TabType } from "@/stores/tabs";
 
 export const TAB_ICONS: Record<TabType, LucideIcon> = {
@@ -77,9 +78,20 @@ export function TabsBar() {
   const activeId = useTabsStore((s) => s.activeId);
   const setActive = useTabsStore((s) => s.setActive);
   const openTab = useTabsStore((s) => s.openTab);
+  // HeidiSQL paints the workspace per connection color (tabset, gutter);
+  // the tab bar carries the session color as a leading chip.
+  const session = useConnectionStore((s) => s.session);
 
   return (
     <div className="flex h-9 shrink-0 items-stretch gap-0.5 border-b bg-background px-1">
+      {session?.color && (
+        <span
+          aria-hidden
+          title={`${session.name} — ${session.endpoint}`}
+          className="my-auto mr-0.5 size-2 shrink-0 self-center rounded-full border border-black/10"
+          style={{ backgroundColor: session.color }}
+        />
+      )}
       <div className="flex min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto">
         {tabs.map((tab) => {
           const Icon =
@@ -103,7 +115,11 @@ export function TabsBar() {
               )}
             >
               <Icon
-                className={cn("size-3.5 shrink-0", active ? "text-primary" : "text-muted-foreground")}
+                className={cn(
+                  "size-3.5 shrink-0",
+                  active ? (session?.color ? "" : "text-primary") : "text-muted-foreground",
+                )}
+                style={active && session?.color ? { color: session.color } : undefined}
               />
               <span className="truncate">{tab.title}</span>
               {tab.closable && <CloseButton id={tab.id} active={active} />}

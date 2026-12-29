@@ -141,8 +141,10 @@ pub fn split_script_with_delimiters(sql: &str) -> Vec<String> {
             if let Some(next) = delimiter_directive(line) {
                 // Flush everything before the directive line with the old
                 // delimiter, drop the directive itself, continue after it.
-                statements
-                    .extend(split_statements_with(&sql[segment_start..line_start], &delimiter));
+                statements.extend(split_statements_with(
+                    &sql[segment_start..line_start],
+                    &delimiter,
+                ));
                 delimiter = next;
                 segment_start = i + 1;
             }
@@ -279,7 +281,9 @@ fn split_with_rules(sql: &str, rules: LexRules) -> Vec<String> {
             }
             b'-' if i + 1 < n && b[i + 1] == b'-' => {
                 match b.get(i + 2) {
-                    None | Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r') => comment_to_eol(b, &mut i),
+                    None | Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r') => {
+                        comment_to_eol(b, &mut i)
+                    }
                     // PostgreSQL/SQLite treat any `--` as a comment opener.
                     Some(_) if !rules.dashdash_needs_space => comment_to_eol(b, &mut i),
                     Some(_) => {
@@ -390,7 +394,10 @@ mod tests {
     #[test]
     fn trailing_statement_without_semicolon_is_kept() {
         assert_eq!(split("SELECT 1"), vec!["SELECT 1"]);
-        assert_eq!(split("SELECT 1;\nSELECT 'a'"), vec!["SELECT 1", "SELECT 'a'"]);
+        assert_eq!(
+            split("SELECT 1;\nSELECT 'a'"),
+            vec!["SELECT 1", "SELECT 'a'"]
+        );
     }
 
     #[test]
@@ -417,7 +424,10 @@ mod tests {
         );
         // Backslashes are literal inside backticks: the identifier ends at
         // the backtick right after `\`, so a real statement boundary follows.
-        assert_eq!(split("SELECT `a\\`; SELECT 1"), vec!["SELECT `a\\`", "SELECT 1"]);
+        assert_eq!(
+            split("SELECT `a\\`; SELECT 1"),
+            vec!["SELECT `a\\`", "SELECT 1"]
+        );
     }
 
     #[test]
@@ -439,24 +449,27 @@ mod tests {
 
     #[test]
     fn block_comments_never_split() {
-        assert_eq!(
-            split("SELECT /* a;b;c */ 1;"),
-            vec!["SELECT /* a;b;c */ 1"]
-        );
+        assert_eq!(split("SELECT /* a;b;c */ 1;"), vec!["SELECT /* a;b;c */ 1"]);
         // Unterminated block comment swallows everything (MySQL errors too).
         assert_eq!(split("SELECT 1; /* open"), vec!["SELECT 1"]);
     }
 
     #[test]
     fn comment_only_chunks_are_dropped() {
-        assert_eq!(split("-- nothing\n; /* also nothing */ ;;"), Vec::<String>::new());
+        assert_eq!(
+            split("-- nothing\n; /* also nothing */ ;;"),
+            Vec::<String>::new()
+        );
         assert!(split("").is_empty());
         assert!(split("   \n\t ").is_empty());
     }
 
     #[test]
     fn empty_statements_between_semicolons_skipped() {
-        assert_eq!(split(";;SELECT 1;; ;SELECT 2;"), vec!["SELECT 1", "SELECT 2"]);
+        assert_eq!(
+            split(";;SELECT 1;; ;SELECT 2;"),
+            vec!["SELECT 1", "SELECT 2"]
+        );
     }
 
     #[test]
@@ -500,10 +513,7 @@ mod tests {
             ]
         );
         // Directive on the last line (no trailing newline) must not panic.
-        assert_eq!(
-            split_script_with_delimiters("SELECT 1"),
-            vec!["SELECT 1"]
-        );
+        assert_eq!(split_script_with_delimiters("SELECT 1"), vec!["SELECT 1"]);
         assert!(split_script_with_delimiters("DELIMITER $$").is_empty());
     }
 }
@@ -551,22 +561,19 @@ mod pg_sqlite_tests {
     #[test]
     fn postgres_strings_comments_and_e_escapes() {
         // '' doubling keeps semicolons inside literals.
-        assert_eq!(
-            split_postgres("SELECT 'a;b''c';"),
-            vec!["SELECT 'a;b''c'"]
-        );
+        assert_eq!(split_postgres("SELECT 'a;b''c';"), vec!["SELECT 'a;b''c'"]);
         // E'…' honours \' escapes.
-        assert_eq!(
-            split_postgres(r"E'a\'; SELECT';"),
-            vec![r"E'a\'; SELECT'"]
-        );
+        assert_eq!(split_postgres(r"E'a\'; SELECT';"), vec![r"E'a\'; SELECT'"]);
         // `--` comments without a space; double-quote idents protect `;`.
         assert_eq!(
             split_postgres("SELECT 1 --note; ignored\n; SELECT \"x;y\""),
             vec!["SELECT 1 --note; ignored", "SELECT \"x;y\""]
         );
         // Block comments never split.
-        assert_eq!(split_postgres("SELECT /* ; */ 1;"), vec!["SELECT /* ; */ 1"]);
+        assert_eq!(
+            split_postgres("SELECT /* ; */ 1;"),
+            vec!["SELECT /* ; */ 1"]
+        );
     }
 
     #[test]

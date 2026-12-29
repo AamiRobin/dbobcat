@@ -80,6 +80,8 @@ export function QueryView({ tab }: { tab: Tab }) {
   const status = useConnectionStore((s) => s.status);
   const connName = useConnectionStore((s) => s.session?.name ?? "");
   const dialect = useConnectionStore((s) => s.serverInfo?.dialect ?? "mysql");
+  const currentDb = useConnectionStore((s) => s.currentDb);
+  const selectDatabase = useConnectionStore((s) => s.selectDatabase);
   const theme = useUiStore((s) => s.theme);
   const setDataStats = useUiStore((s) => s.setDataStats);
   const clearDataStats = useUiStore((s) => s.clearDataStats);
@@ -111,9 +113,11 @@ export function QueryView({ tab }: { tab: Tab }) {
     staleTime: TREE_STALE_TIME,
   });
 
-  // Default the context to the first user database.
+  // Default the completion context to the first user database when the
+  // session has no default yet (the execution target is always currentDb —
+  // the toolbar picker switches the session, never just the tab).
   const db =
-    qState.db ??
+    currentDb ??
     databases.data?.find((d) => !SYSTEM_DATABASES.has(d.name.toLowerCase()))?.name ??
     databases.data?.[0]?.name ??
     null;
@@ -553,11 +557,11 @@ export function QueryView({ tab }: { tab: Tab }) {
           <label className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
             <Database className="size-3.5" />
             <Select
-              value={db ?? ""}
-              onValueChange={(next) => patch(tabId, { db: next })}
+              value={currentDb ?? ""}
+              onValueChange={(next) => void selectDatabase(next)}
             >
-              <SelectTrigger size="sm" className="h-6 w-44 gap-1 px-2 text-xs" aria-label="Completion database">
-                {db ?? (databases.isLoading ? "Loading…" : "no database")}
+              <SelectTrigger size="sm" className="h-6 w-44 gap-1 px-2 text-xs" aria-label="Database">
+                {currentDb ?? (databases.isLoading ? "Loading…" : "no database")}
               </SelectTrigger>
               <SelectContent>
                 <SelectGroup>
@@ -675,7 +679,7 @@ export function QueryView({ tab }: { tab: Tab }) {
                     dialect={dialect}
                     db={db}
                     databases={(databases.data ?? []).map((d) => ({ name: d.name }))}
-                    onDbChange={(next) => patch(tabId, { db: next })}
+                    onDbChange={(next) => void selectDatabase(next)}
                     insertText={insertAtCursorFromView}
                     getSelection={getEditorSelection}
                   />

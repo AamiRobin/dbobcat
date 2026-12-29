@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::connections::manager::open_driver;
 use crate::connections::manager::is_network_engine;
+use crate::connections::manager::open_driver;
 use crate::connections::traits::DbConnection;
 use crate::connections::RowValue;
 use crate::credentials::CredentialStore;
@@ -182,7 +182,11 @@ pub fn tool_defs() -> Vec<ToolDef> {
 /// Execute one tool; returns the text content for the MCP result, or an
 /// error message (surfaced as `isError: true` per the MCP convention that
 /// tool failures are results, not protocol errors).
-pub async fn call_tool(ctx: &McpCtx, name: &str, args: &Value) -> std::result::Result<String, String> {
+pub async fn call_tool(
+    ctx: &McpCtx,
+    name: &str,
+    args: &Value,
+) -> std::result::Result<String, String> {
     match call_tool_inner(ctx, name, args).await {
         Ok(text) => Ok(text),
         Err(e) => Err(e.to_string()),
@@ -191,9 +195,8 @@ pub async fn call_tool(ctx: &McpCtx, name: &str, args: &Value) -> std::result::R
 
 async fn call_tool_inner(ctx: &McpCtx, name: &str, args: &Value) -> Result<String> {
     let policy = ctx.policy();
-    let arg = |key: &str| -> Option<String> {
-        args.get(key).and_then(Value::as_str).map(str::to_string)
-    };
+    let arg =
+        |key: &str| -> Option<String> { args.get(key).and_then(Value::as_str).map(str::to_string) };
 
     match name {
         "dbobcat_list_connections" => {
@@ -258,8 +261,10 @@ async fn call_tool_inner(ctx: &McpCtx, name: &str, args: &Value) -> Result<Strin
 
             // Read-only gate BEFORE anything touches a driver.
             if let SqlVerdict::Rejected(reason) = inspect_read_only(&sql) {
-                return Err(AppError::Config(format!("rejected: {reason}. \
-                    Ask the user to run write statements themselves in DBobcat.")));
+                return Err(AppError::Config(format!(
+                    "rejected: {reason}. \
+                    Ask the user to run write statements themselves in DBobcat."
+                )));
             }
 
             let mut driver = ctx.open(&policy, &conn, database.as_deref()).await?;
@@ -270,7 +275,13 @@ async fn call_tool_inner(ctx: &McpCtx, name: &str, args: &Value) -> Result<Strin
             let mut statements = Vec::new();
             for outcome in outcomes {
                 match outcome {
-                    crate::connections::QueryOutcome::ResultSet { columns, rows, elapsed_ms, truncated, .. } => {
+                    crate::connections::QueryOutcome::ResultSet {
+                        columns,
+                        rows,
+                        elapsed_ms,
+                        truncated,
+                        ..
+                    } => {
                         let shown = rows.len().min(MAX_ROWS);
                         let cells: Vec<Vec<Value>> = rows[..shown]
                             .iter()
@@ -285,7 +296,11 @@ async fn call_tool_inner(ctx: &McpCtx, name: &str, args: &Value) -> Result<Strin
                             "elapsedMs": elapsed_ms,
                         }));
                     }
-                    crate::connections::QueryOutcome::Exec { affected, elapsed_ms, .. } => {
+                    crate::connections::QueryOutcome::Exec {
+                        affected,
+                        elapsed_ms,
+                        ..
+                    } => {
                         statements.push(json!({
                             "kind": "exec", "affected": affected, "elapsedMs": elapsed_ms,
                         }));

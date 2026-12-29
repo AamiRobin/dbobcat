@@ -115,15 +115,25 @@ pub async fn find_text(
         }
     }
     let total_tables = plan.len();
-    let max_per_table =
-        (req.max_matches_per_table.clamp(0, MAX_MATCHES_CEILING) as usize).max(1);
+    let max_per_table = (req.max_matches_per_table.clamp(0, MAX_MATCHES_CEILING) as usize).max(1);
 
     let started = Instant::now();
     let (id, cancel) = begin_export();
 
     let outcome = scan_all(
-        app, manager, conn_id, &req, &search, dialect, server_info.backslash_escapes, plan,
-        total_tables, max_per_table, id, &cancel, started,
+        app,
+        manager,
+        conn_id,
+        &req,
+        &search,
+        dialect,
+        server_info.backslash_escapes,
+        plan,
+        total_tables,
+        max_per_table,
+        id,
+        &cancel,
+        started,
     )
     .await;
 
@@ -156,22 +166,41 @@ async fn scan_all(
             cancelled = true;
             break;
         }
-        emit(app, id, "scanning", Some(db), Some(table), tables_done, total_tables, matches.len());
+        emit(
+            app,
+            id,
+            "scanning",
+            Some(db),
+            Some(table),
+            tables_done,
+            total_tables,
+            matches.len(),
+        );
 
         // Column metadata drives everything: PK selection order, searchable
         // column set and identifier validation (all quoted afterwards).
         let columns = manager.describe_table(conn_id, db, table).await?;
-        let pk_cols: Vec<&ColumnMeta> =
-            columns.iter().filter(|c| c.key.as_deref() == Some("PRI")).collect();
-        let text_cols: Vec<&ColumnMeta> =
-            columns.iter().filter(|c| is_text_column(&c.data_type)).collect();
+        let pk_cols: Vec<&ColumnMeta> = columns
+            .iter()
+            .filter(|c| c.key.as_deref() == Some("PRI"))
+            .collect();
+        let text_cols: Vec<&ColumnMeta> = columns
+            .iter()
+            .filter(|c| is_text_column(&c.data_type))
+            .collect();
 
         if !text_cols.is_empty() {
             let pk_names: Vec<String> = pk_cols.iter().map(|c| c.name.clone()).collect();
-            let text_col_names: Vec<String> =
-                text_cols.iter().map(|c| c.name.clone()).collect();
+            let text_col_names: Vec<String> = text_cols.iter().map(|c| c.name.clone()).collect();
             let sql = build_scan_sql(
-                dialect, db, table, &pk_names, &text_cols, req, search, backslash_escapes,
+                dialect,
+                db,
+                table,
+                &pk_names,
+                &text_cols,
+                req,
+                search,
+                backslash_escapes,
                 max_per_table,
             );
             let mut table_matches = 0usize;
@@ -188,7 +217,14 @@ async fn scan_all(
                             break;
                         }
                         if let Some(m) = match_row(
-                            dialect, db, table, row, &pk_names, &text_col_names, req, search,
+                            dialect,
+                            db,
+                            table,
+                            row,
+                            &pk_names,
+                            &text_col_names,
+                            req,
+                            search,
                         ) {
                             matches.push(m);
                             table_matches += 1;
@@ -207,7 +243,13 @@ async fn scan_all(
 
         tables_done += 1;
         emit(
-            app, id, "table_done", Some(db), Some(table), tables_done, total_tables,
+            app,
+            id,
+            "table_done",
+            Some(db),
+            Some(table),
+            tables_done,
+            total_tables,
             matches.len(),
         );
 
@@ -217,7 +259,16 @@ async fn scan_all(
     }
 
     let phase = if cancelled { "cancelled" } else { "done" };
-    emit(app, id, phase, None, None, tables_done, total_tables, matches.len());
+    emit(
+        app,
+        id,
+        phase,
+        None,
+        None,
+        tables_done,
+        total_tables,
+        matches.len(),
+    );
 
     Ok(FindTextResult {
         id,
@@ -263,19 +314,15 @@ fn emit(
 /// String-ish column types worth scanning (char/text family, enum/set,
 /// JSON/UUID); excludes blobs/binary/numbers/dates.
 fn is_text_column(data_type: &str) -> bool {
-    let base = data_type.split('(').next().unwrap_or("").trim().to_ascii_lowercase();
-    [
-        "char",
-        "text",
-        "enum",
-        "set",
-        "json",
-        "uuid",
-        "name",
-        "xml",
-    ]
-    .iter()
-    .any(|needle| base.contains(needle))
+    let base = data_type
+        .split('(')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    ["char", "text", "enum", "set", "json", "uuid", "name", "xml"]
+        .iter()
+        .any(|needle| base.contains(needle))
 }
 
 /// Escape LIKE wildcards so user text matches literally, then wrap it into
@@ -344,7 +391,10 @@ fn build_scan_sql(
             let ident = dialect.quote_ident(&col.name);
             if req.mode == FindMode::Regex {
                 let pattern = sql_literal_ex(dialect, search, backslash_escapes);
-                format!("{ident} {} {pattern}", regex_operator(dialect, req.case_sensitive))
+                format!(
+                    "{ident} {} {pattern}",
+                    regex_operator(dialect, req.case_sensitive)
+                )
             } else {
                 let operand =
                     sql_literal_ex(dialect, &like_operand(req.mode, search), backslash_escapes);
@@ -399,7 +449,10 @@ fn match_row(
 
     let pk_column = pk_names.first().cloned();
 
-    for (offset, value) in row[leading..leading + text_col_names.len()].iter().enumerate() {
+    for (offset, value) in row[leading..leading + text_col_names.len()]
+        .iter()
+        .enumerate()
+    {
         let rendered = cell_display(value);
         if server_admin_match(req.mode, &rendered, search, req.case_sensitive) {
             let preview: String = rendered.chars().take(PREVIEW_MAX_CHARS).collect();
@@ -570,13 +623,33 @@ mod tests {
             case_sensitive: true,
             max_matches_per_table: 5,
         };
-        let mysql = build_scan_sql(SqlDialect::Mysql, "db", "t", &[], &text, &req, "a'b", true, 5);
+        let mysql = build_scan_sql(
+            SqlDialect::Mysql,
+            "db",
+            "t",
+            &[],
+            &text,
+            &req,
+            "a'b",
+            true,
+            5,
+        );
         assert_eq!(
             mysql,
             "SELECT `note` FROM `db`.`t` WHERE `note` LIKE BINARY 'a''b' ESCAPE '!' LIMIT 5"
         );
 
-        let pg = build_scan_sql(SqlDialect::Postgres, "db", "t", &[], &text, &req, "a'b", true, 5);
+        let pg = build_scan_sql(
+            SqlDialect::Postgres,
+            "db",
+            "t",
+            &[],
+            &text,
+            &req,
+            "a'b",
+            true,
+            5,
+        );
         // No PK on PG → leading ctid fallback column; literals go out as
         // E'' strings and the escape clause is spelled out for PG too.
         assert_eq!(
@@ -599,13 +672,33 @@ mod tests {
             max_matches_per_table: 5,
         };
         // Default sql_mode: backslashes double inside MySQL literals.
-        let default_mode = build_scan_sql(SqlDialect::Mysql, "db", "t", &[], &text, &req, "a\\b", true, 5);
+        let default_mode = build_scan_sql(
+            SqlDialect::Mysql,
+            "db",
+            "t",
+            &[],
+            &text,
+            &req,
+            "a\\b",
+            true,
+            5,
+        );
         assert_eq!(
             default_mode,
             "SELECT `note` FROM `db`.`t` WHERE `note` LIKE '%a\\\\b%' ESCAPE '!' LIMIT 5"
         );
         // NO_BACKSLASH_ESCAPES sessions must not double them.
-        let nbe = build_scan_sql(SqlDialect::Mysql, "db", "t", &[], &text, &req, "a\\b", false, 5);
+        let nbe = build_scan_sql(
+            SqlDialect::Mysql,
+            "db",
+            "t",
+            &[],
+            &text,
+            &req,
+            "a\\b",
+            false,
+            5,
+        );
         assert_eq!(
             nbe,
             "SELECT `note` FROM `db`.`t` WHERE `note` LIKE '%a\\b%' ESCAPE '!' LIMIT 5"

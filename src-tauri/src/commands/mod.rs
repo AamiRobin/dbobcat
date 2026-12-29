@@ -10,8 +10,8 @@
 //! generic `R: Runtime` wrapper would make those trait bounds unprovable
 //! inside `generate_handler!` (tauri-apps/tauri#4919).
 
-pub mod app;
 pub mod ai;
+pub mod app;
 pub mod blob;
 pub mod data;
 pub mod diagram;
@@ -62,6 +62,7 @@ pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         schema::db_list_databases,
         schema::db_create_database,
         schema::db_list_tables,
+        schema::db_use_database,
         schema::db_describe_table,
         schema::db_clear_schema_cache,
         // data grid
@@ -110,6 +111,7 @@ pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         export::export_cancel,
         export::pick_save_path,
         export::pick_open_path,
+        export::pick_folder,
         import::import_csv_preview,
         import::import_csv_run,
         import::import_sql_file,
@@ -120,6 +122,8 @@ pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         server::user_alter,
         server::user_drop,
         server::user_grant_revoke,
+        server::user_grant_role,
+        server::user_set_default_role,
         server::process_list,
         server::process_kill,
         server::variables_list,

@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 use crate::connections::dialect::SqlDialect;
-use crate::connections::{FindMode, GrantRequest, GrantScope};
+use crate::connections::{FindMode, GrantRequest, GrantScope, RoleGrant};
 use crate::error::{AppError, Result};
 
 // ---------------------------------------------------------------------------
@@ -104,7 +104,13 @@ pub fn build_like_pattern(mode: FindMode, search: &str) -> Option<String> {
 /// Invalid patterns fall back to "no match" here (the pipeline already
 /// rejected them up front via [`compile_regex`]).
 pub fn text_matches(mode: FindMode, haystack: &str, needle: &str, case_sensitive: bool) -> bool {
-    let fold = |s: &str| if case_sensitive { s.to_string() } else { s.to_lowercase() };
+    let fold = |s: &str| {
+        if case_sensitive {
+            s.to_string()
+        } else {
+            s.to_lowercase()
+        }
+    };
 
     match mode {
         FindMode::Contains => fold(haystack).contains(&fold(needle)),
@@ -233,7 +239,10 @@ pub fn validate_privileges(dialect: SqlDialect, privileges: &[String]) -> Result
 
 /// Uppercased, trimmed privilege list ready for statement building.
 pub fn normalized_privileges(privileges: &[String]) -> Vec<String> {
-    privileges.iter().map(|p| p.trim().to_ascii_uppercase()).collect()
+    privileges
+        .iter()
+        .map(|p| p.trim().to_ascii_uppercase())
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -280,17 +289,22 @@ fn split_top_level(text: &str) -> Vec<String> {
     parts
 }
 
-/// Strip one balanced trailing `(col, col)` column list from a privilege
-/// token (`SELECT (id, name)` → `SELECT`). Column-level grants collapse to
-/// the table-level privilege in the scope view.
-fn strip_column_list(token: &str) -> &str {
+/// Split `SELECT (id, name)` into `("SELECT", ["id", "name"])` — a
+/// column-level grant. A privilege without a list yields no columns.
+fn split_column_list(token: &str) -> (&str, Vec<String>) {
     let trimmed = token.trim();
     if let Some(open) = trimmed.find('(') {
         if trimmed.ends_with(')') && open > 0 {
-            return trimmed[..open].trim();
+            let inner = &trimmed[open + 1..trimmed.len() - 1];
+            let cols = split_top_level(inner)
+                .iter()
+                .map(|c| unquote_ident(c))
+                .filter(|c| !c.is_empty())
+                .collect();
+            return (trimmed[..open].trim(), cols);
         }
     }
-    trimmed
+    (trimmed, Vec::new())
 }
 
 /// Parse `SHOW GRANTS FOR ...` output into structured scopes. Tolerant by
@@ -316,14 +330,15 @@ pub fn parse_grant_statements(statements: &[String]) -> Vec<GrantScope> {
             continue;
         };
 
-        let (db_opt, table_opt) = parse_on_target(on_text.trim());
+        let (db_opt, table_opt, object_type) = parse_on_target(on_text.trim());
         // Proxy grants / unparseable targets contribute no scope.
         let Some(db) = db_opt else {
             continue;
         };
 
         for token in split_top_level(priv_text) {
-            let privilege = strip_column_list(&token).trim().to_ascii_uppercase();
+            let (privilege, columns) = split_column_list(&token);
+            let privilege = privilege.trim().to_ascii_uppercase();
             if privilege.is_empty() {
                 continue;
             }
@@ -332,10 +347,44 @@ pub fn parse_grant_statements(statements: &[String]) -> Vec<GrantScope> {
                 db: Some(db.clone()),
                 table: table_opt.clone(),
                 grant_option,
+                columns,
+                object_type: object_type.clone(),
             });
         }
     }
     scopes
+}
+
+/// Parse `GRANT <role> TO <account> [WITH ADMIN OPTION]` statements (no ON
+/// clause) into role assignments — HeidiSQL reads role membership from the
+/// same lines of SHOW GRANTS output (usermanager.pas FormCreate). Anything
+/// with an ON clause, multiple grantees or a malformed role name yields no
+/// row here.
+pub fn parse_role_grants(statements: &[String]) -> Vec<RoleGrant> {
+    let mut grants = Vec::new();
+    for stmt in statements {
+        let Some((grant_part, _)) = split_on_keyword(stmt, " TO ") else {
+            continue;
+        };
+        let Some(rest) = grant_part.trim().strip_prefix("GRANT ").map(str::trim) else {
+            continue;
+        };
+        // The privilege part of a role grant is exactly one bare identifier
+        // (quoted or not) — no commas, parentheses or ON clause.
+        if rest.contains(',') || rest.contains('(') || split_on_keyword_ci(rest, " ON ").is_some() {
+            continue;
+        }
+        let role = account_user_part(rest);
+        if role.is_empty() || role == "*" {
+            continue;
+        }
+        grants.push(RoleGrant {
+            role,
+            admin_option: contains_grant_option(stmt),
+            default_role: None,
+        });
+    }
+    grants
 }
 
 /// True when the statement carries `WITH GRANT OPTION` (or MariaDB's
@@ -419,16 +468,21 @@ fn skip_parens(text: &str, i: &mut usize) {
 
 /// Parse the target after `ON`: `` `db`.`tbl` `` / `db.tbl` / `*.*` /
 /// `*` / `` `db`.*`` / `[TABLE] db.tbl` (MySQL 8 prefixes TABLE/FUNCTION/
-/// PROCEDURE). Returns `(Some(db), Option(table))`; `None` when the target
-/// cannot be represented as db/table (proxy grants, bare users).
-fn parse_on_target(target: &str) -> (Option<String>, Option<String>) {
+/// PROCEDURE). Returns `(Some(db), Option(table), Option(object_type))`;
+/// the object type is `FUNCTION`/`PROCEDURE` for routine grants (the name
+/// arrives in the table slot), `TABLE` when the prefix is explicit, `None`
+/// for schema/global scopes. `None` db means the target cannot be
+/// represented (proxy grants, bare users).
+fn parse_on_target(target: &str) -> (Option<String>, Option<String>, Option<String>) {
     let mut t = target.trim();
     // MySQL 8 object-type prefixes (case-insensitive, ASCII-safe).
+    let mut object_type: Option<String> = None;
     for prefix in ["TABLE", "FUNCTION", "PROCEDURE"] {
         if t.is_char_boundary(prefix.len())
             && t.len() >= prefix.len()
             && t[..prefix.len()].eq_ignore_ascii_case(prefix)
         {
+            object_type = Some(prefix.to_string());
             t = t[prefix.len()..].trim_start();
             break;
         }
@@ -436,7 +490,7 @@ fn parse_on_target(target: &str) -> (Option<String>, Option<String>) {
 
     // Proxy grants look like ON 'user'@'host' — not a db/table scope.
     if t.starts_with('\'') {
-        return (None, None);
+        return (None, None, None);
     }
 
     let parts = split_qualified(t);
@@ -444,19 +498,23 @@ fn parse_on_target(target: &str) -> (Option<String>, Option<String>) {
         1 => {
             let part = unquote_ident(&parts[0]);
             if part == "*" {
-                (Some("*".into()), None)
+                (Some("*".into()), None, object_type)
             } else {
                 // Bare identifier: ambiguous (schema vs table); treat as db.
-                (Some(part), None)
+                (Some(part), None, object_type)
             }
         }
         2 => {
             let db = unquote_ident(&parts[0]);
             let tbl = unquote_ident(&parts[1]);
             // `db.*` is a database-level scope, not a table named "*".
-            (Some(db), (!tbl.is_empty() && tbl != "*").then_some(tbl))
+            (
+                Some(db),
+                (!tbl.is_empty() && tbl != "*").then_some(tbl),
+                object_type,
+            )
         }
-        _ => (None, None),
+        _ => (None, None, None),
     }
 }
 
@@ -490,12 +548,63 @@ fn split_qualified(text: &str) -> Vec<String> {
     parts
 }
 
-/// Remove surrounding backticks/double quotes from one identifier token.
+/// Unquote one account-literal part. MySQL spells accounts with single
+/// quotes (`'r'@'host'`); identifiers use backticks/double quotes. Doubled
+/// inner quotes are un-escaped like any string literal.
+fn unquote_account_part(token: &str) -> String {
+    let t = unquote_ident(token);
+    if let Some(inner) = t.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return inner.replace("''", "'");
+    }
+    t
+}
+
+/// Extract the user part of an account literal (`` `r`@`%` `` / `'r'@'%'` /
+/// bare `r`). MySQL 8's SHOW GRANTS always prints roles with a host; the
+/// roles editor matches by name, so the host part is dropped here.
+fn account_user_part(token: &str) -> String {
+    let bytes = token.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        match quote {
+            Some(q) => {
+                let c = bytes[i];
+                if c == b'\\' && q == b'\'' {
+                    i += 2; // MySQL backslash escape inside literals
+                    continue;
+                }
+                if c == q {
+                    if bytes.get(i + 1) == Some(&q) {
+                        i += 2; // doubled quote stays inside
+                        continue;
+                    }
+                    quote = None;
+                }
+                i += 1;
+            }
+            None => match bytes[i] {
+                b'\'' | b'`' | b'"' => {
+                    quote = Some(bytes[i]);
+                    i += 1;
+                }
+                b'@' => return unquote_account_part(token[..i].trim()),
+                _ => i += 1,
+            },
+        }
+    }
+    unquote_account_part(token.trim())
+}
+
+/// Remove surrounding backticks/double quotes from one identifier token and
+/// un-double the quoting character inside (`` `a``b` `` → `a`b`) — the
+/// standard escape for a literal quote within a quoted identifier.
 fn unquote_ident(token: &str) -> String {
     let t = token.trim();
     for (open, close) in [('\u{60}', '\u{60}'), ('"', '"')] {
         if let Some(inner) = t.strip_prefix(open).and_then(|s| s.strip_suffix(close)) {
-            return inner.to_string();
+            let doubled = open.to_string().repeat(2);
+            return inner.replace(&doubled, &open.to_string());
         }
     }
     t.to_string()
@@ -505,25 +614,103 @@ fn unquote_ident(token: &str) -> String {
 // GRANT/REVOKE statement building (shared shape, per-dialect quoting)
 // ---------------------------------------------------------------------------
 
+/// Validate privileges against the grant *target* kind. Routine objects
+/// accept only EXECUTE/ALTER ROUTINE; column-level grants only the four
+/// column privileges (HeidiSQL's FPrivsRoutine / FPrivsColumn sets).
+pub fn validate_target_privileges(
+    dialect: SqlDialect,
+    privileges: &[String],
+    routine: bool,
+    column_level: bool,
+) -> Result<()> {
+    if routine && column_level {
+        return Err(AppError::Db(
+            "a grant target is either a routine or a column list, not both".into(),
+        ));
+    }
+    if !routine && !column_level {
+        return validate_privileges(dialect, privileges);
+    }
+    const ROUTINE: &[&str] = &["EXECUTE", "ALTER ROUTINE"];
+    const COLUMN: &[&str] = &["SELECT", "INSERT", "UPDATE", "REFERENCES"];
+    let allowlist: &[&str] = if routine { ROUTINE } else { COLUMN };
+    for priv_raw in privileges {
+        let name = priv_raw.trim();
+        if allowlist.iter().any(|p| p.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        return Err(AppError::Db(format!(
+            "privilege \"{name}\" is not grantable on {}",
+            if routine { "routines" } else { "table columns" }
+        )));
+    }
+    Ok(())
+}
+
 /// Validate then render the scope part of a GRANT/REVOKE. Returns the ON
 /// clause text (without the ON keyword).
 pub fn grant_scope_sql(dialect: SqlDialect, req: &GrantRequest) -> Result<String> {
-    validate_privileges(dialect, &req.privileges)?;
+    // Object type is a whitelist word, never a raw identifier.
+    let object = match req.object_type.as_deref() {
+        None => None,
+        Some(raw) => {
+            let upper = raw.trim().to_ascii_uppercase();
+            match upper.as_str() {
+                "TABLE" => None,
+                "FUNCTION" | "PROCEDURE" if dialect == SqlDialect::Mysql => Some(upper),
+                "FUNCTION" | "PROCEDURE" => {
+                    return Err(AppError::Db(
+                        "routine grants are a MySQL/MariaDB feature".into(),
+                    ))
+                }
+                other => return Err(AppError::Db(format!("invalid grant object type: {other}"))),
+            }
+        }
+    };
+    if !req.columns.is_empty() {
+        if dialect != SqlDialect::Mysql {
+            return Err(AppError::Db(
+                "column-level grants are a MySQL/MariaDB feature".into(),
+            ));
+        }
+        if object.is_some() {
+            return Err(AppError::Db(
+                "a grant target is either a routine or a column list, not both".into(),
+            ));
+        }
+    }
+    validate_target_privileges(
+        dialect,
+        &req.privileges,
+        object.is_some(),
+        !req.columns.is_empty(),
+    )?;
     if req.db.as_deref() == Some("*") {
         return Err(AppError::Db(
             "use an empty database for global (*.*) privileges instead of \"*\"".into(),
         ));
     }
     match (&req.table, &req.db) {
-        (Some(table), Some(db)) => Ok(dialect.quote_qualified(&[db, table])),
+        (Some(table), Some(db)) => Ok(match object {
+            // `ON FUNCTION `db`.`fn`` — HeidiSQL's GetObjectType prefix.
+            Some(kind) => format!("{kind} {}", dialect.quote_qualified(&[db, table])),
+            None => dialect.quote_qualified(&[db, table]),
+        }),
         (Some(_), None) => Err(AppError::Db(
             "table-scoped grants require a database scope".into(),
         )),
-        (None, Some(db)) => match dialect {
-            SqlDialect::Mysql => Ok(format!("{}.{}", dialect.quote_ident(db), "*")),
-            SqlDialect::Postgres => Ok(format!("SCHEMA {}", dialect.quote_ident(db))),
-            SqlDialect::Sqlite => Err(AppError::Unsupported("sqlite has no grants".into())),
-        },
+        (None, Some(db)) => {
+            if object.is_some() || !req.columns.is_empty() {
+                return Err(AppError::Db(
+                    "routine and column grants require an exact object (db + name)".into(),
+                ));
+            }
+            match dialect {
+                SqlDialect::Mysql => Ok(format!("{}.{}", dialect.quote_ident(db), "*")),
+                SqlDialect::Postgres => Ok(format!("SCHEMA {}", dialect.quote_ident(db))),
+                SqlDialect::Sqlite => Err(AppError::Unsupported("sqlite has no grants".into())),
+            }
+        }
         (None, None) => match dialect {
             SqlDialect::Mysql => Ok("*.*".to_string()),
             _ => Err(AppError::Db(
@@ -601,11 +788,26 @@ mod tests {
 
     #[test]
     fn text_matches_mirrors_the_sql_predicates() {
-        assert!(text_matches(FindMode::Contains, "Hello World", "lo w", false));
-        assert!(!text_matches(FindMode::Contains, "Hello World", "lo w", true));
+        assert!(text_matches(
+            FindMode::Contains,
+            "Hello World",
+            "lo w",
+            false
+        ));
+        assert!(!text_matches(
+            FindMode::Contains,
+            "Hello World",
+            "lo w",
+            true
+        ));
         assert!(text_matches(FindMode::Prefix, "index.php", "INDEX", false));
         assert!(text_matches(FindMode::Whole, "admin", "ADMIN", false));
-        assert!(!text_matches(FindMode::Whole, "administrator", "admin", false));
+        assert!(!text_matches(
+            FindMode::Whole,
+            "administrator",
+            "admin",
+            false
+        ));
         assert!(text_matches(FindMode::Regex, "Foo123", "foo\\d+", false));
         assert!(!text_matches(FindMode::Regex, "Foo123", "foo\\d+", true));
     }
@@ -620,8 +822,11 @@ mod tests {
 
     #[test]
     fn known_privileges_pass_and_smuggles_fail() {
-        validate_privileges(SqlDialect::Mysql, &["select".into(), "ALL PRIVILEGES".into()])
-            .expect("mysql basics");
+        validate_privileges(
+            SqlDialect::Mysql,
+            &["select".into(), "ALL PRIVILEGES".into()],
+        )
+        .expect("mysql basics");
         validate_privileges(SqlDialect::Postgres, &["Truncate".into(), "usage".into()])
             .expect("pg basics");
 
@@ -659,20 +864,18 @@ mod tests {
 
     #[test]
     fn parses_global_mysql5_grant() {
-        let s = scopes_of(
-            "GRANT SELECT, INSERT, UPDATE ON *.* TO 'app'@'%' WITH GRANT OPTION",
-        );
+        let s = scopes_of("GRANT SELECT, INSERT, UPDATE ON *.* TO 'app'@'%' WITH GRANT OPTION");
         assert_eq!(s.len(), 3);
-        assert!(s.iter().all(|g| g.db.as_deref() == Some("*") && g.grant_option));
+        assert!(s
+            .iter()
+            .all(|g| g.db.as_deref() == Some("*") && g.grant_option));
         assert_eq!(s[0].privilege, "SELECT");
         assert_eq!(s[2].privilege, "UPDATE");
     }
 
     #[test]
     fn parses_quoted_db_table_scope() {
-        let s = scopes_of(
-            "GRANT SELECT ON `shop`.`orders` TO 'reader'@'10.0.0.%'",
-        );
+        let s = scopes_of("GRANT SELECT ON `shop`.`orders` TO 'reader'@'10.0.0.%'");
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].db.as_deref(), Some("shop"));
         assert_eq!(s[0].table.as_deref(), Some("orders"));
@@ -682,9 +885,7 @@ mod tests {
     #[test]
     fn parses_mysql8_syntax_with_column_lists_and_prefixes() {
         // Column-list grant collapses to table-level SELECT.
-        let s = scopes_of(
-            "GRANT SELECT (id, `name`), INSERT ON `shop`.`orders` TO 'app'@'%';",
-        );
+        let s = scopes_of("GRANT SELECT (id, `name`), INSERT ON `shop`.`orders` TO 'app'@'%';");
         assert_eq!(s.len(), 2);
         assert_eq!(s[0].privilege, "SELECT");
         assert_eq!(s[1].privilege, "INSERT");
@@ -710,13 +911,11 @@ mod tests {
 
     #[test]
     fn skips_proxy_grants_without_inventing_scopes() {
-        let s = scopes_of(
-            "GRANT PROXY ON 'target'@'host' TO 'agent'@'%' WITH GRANT OPTION",
-        );
+        let s = scopes_of("GRANT PROXY ON 'target'@'host' TO 'agent'@'%' WITH GRANT OPTION");
         assert!(s.is_empty());
 
         // Garbage input yields nothing rather than panicking.
-        assert!(parse_grant_statements(&["CREATE USER 'x'@'%'" .to_string()]).is_empty());
+        assert!(parse_grant_statements(&["CREATE USER 'x'@'%'".to_string()]).is_empty());
         assert!(parse_grant_statements(&[]).is_empty());
     }
 
@@ -743,6 +942,8 @@ mod tests {
             privileges: privs.iter().map(|s| s.to_string()).collect(),
             db: db.map(|s| s.to_string()),
             table: table.map(|s| s.to_string()),
+            columns: Vec::new(),
+            object_type: None,
             grant_option: false,
             revoke: false,
         }
@@ -778,5 +979,125 @@ mod tests {
         assert!(grant_scope_sql(pg, &req(&["SELECT"], None, None)).is_err());
         assert!(grant_scope_sql(my, &req(&["SELECT"], None, Some("orders"))).is_err());
         assert!(grant_scope_sql(my, &req(&["SELECT"], Some("*"), None)).is_err());
+    }
+
+    // -- routine & column-level grants (HeidiSQL Add-object parity) ------------
+
+    #[test]
+    fn routine_grants_parse_object_type_and_name() {
+        let scopes = parse_grant_statements(&[
+            "GRANT EXECUTE ON FUNCTION `shop`.`fn_balance` TO 'u'@'%'".to_string(),
+            "GRANT EXECUTE, ALTER ROUTINE ON PROCEDURE `shop`.`sp_load` TO 'u'@'%'".to_string(),
+        ]);
+        assert_eq!(scopes.len(), 3);
+        assert_eq!(scopes[0].privilege, "EXECUTE");
+        assert_eq!(scopes[0].object_type.as_deref(), Some("FUNCTION"));
+        assert_eq!(scopes[0].table.as_deref(), Some("fn_balance"));
+        assert_eq!(scopes[1].object_type.as_deref(), Some("PROCEDURE"));
+        assert_eq!(scopes[2].privilege, "ALTER ROUTINE");
+        assert_eq!(scopes[2].object_type.as_deref(), Some("PROCEDURE"));
+    }
+
+    #[test]
+    fn column_grants_capture_the_column_list() {
+        let scopes = parse_grant_statements(&[
+            "GRANT SELECT (id, name), INSERT (name) ON `shop`.`users` TO 'u'@'%'".to_string(),
+        ]);
+        assert_eq!(scopes.len(), 2);
+        assert_eq!(scopes[0].privilege, "SELECT");
+        assert_eq!(scopes[0].columns, vec!["id", "name"]);
+        assert_eq!(scopes[1].privilege, "INSERT");
+        assert_eq!(scopes[1].columns, vec!["name"]);
+        // Table-scoped grants still parse without columns.
+        let plain =
+            parse_grant_statements(&["GRANT SELECT ON `shop`.`users` TO 'u'@'%'".to_string()]);
+        assert!(plain[0].columns.is_empty());
+    }
+
+    #[test]
+    fn scope_sql_renders_routine_and_column_targets() {
+        let my = SqlDialect::Mysql;
+        let mut routine = req(&["EXECUTE"], Some("shop"), Some("fn_balance"));
+        routine.object_type = Some("FUNCTION".into());
+        assert_eq!(
+            grant_scope_sql(my, &routine).unwrap(),
+            "FUNCTION `shop`.`fn_balance`"
+        );
+        let mut proc = req(&["EXECUTE"], Some("shop"), Some("sp_load"));
+        proc.object_type = Some("procedure".into());
+        assert_eq!(
+            grant_scope_sql(my, &proc).unwrap(),
+            "PROCEDURE `shop`.`sp_load`"
+        );
+        let mut cols = req(&["SELECT", "UPDATE"], Some("shop"), Some("users"));
+        cols.columns = vec!["id".into(), "name".into()];
+        // ON clause stays plain; columns render next to each privilege.
+        assert_eq!(grant_scope_sql(my, &cols).unwrap(), "`shop`.`users`");
+    }
+
+    #[test]
+    fn target_privilege_vocabulary_is_enforced() {
+        let my = SqlDialect::Mysql;
+        let mut routine = req(&["EXECUTE"], Some("shop"), Some("f"));
+        routine.object_type = Some("FUNCTION".into());
+        assert!(grant_scope_sql(my, &routine).is_ok());
+
+        let mut bad_routine = req(&["SELECT"], Some("shop"), Some("f"));
+        bad_routine.object_type = Some("FUNCTION".into());
+        assert!(grant_scope_sql(my, &bad_routine).is_err());
+
+        let mut cols = req(&["REFERENCES"], Some("shop"), Some("t"));
+        cols.columns = vec!["c".into()];
+        assert!(grant_scope_sql(my, &cols).is_ok());
+
+        let mut bad_col = req(&["DELETE"], Some("shop"), Some("t"));
+        bad_col.columns = vec!["c".into()];
+        assert!(grant_scope_sql(my, &bad_col).is_err());
+    }
+
+    #[test]
+    fn routine_and_column_grants_reject_non_mysql() {
+        let pg = SqlDialect::Postgres;
+        let mut routine = req(&["EXECUTE"], Some("shop"), Some("f"));
+        routine.object_type = Some("FUNCTION".into());
+        assert!(grant_scope_sql(pg, &routine).is_err());
+        let mut cols = req(&["SELECT"], Some("shop"), Some("t"));
+        cols.columns = vec!["c".into()];
+        assert!(grant_scope_sql(pg, &cols).is_err());
+    }
+
+    #[test]
+    fn role_grants_parse_from_show_grants_lines() {
+        let scopes = parse_role_grants(&[
+            "GRANT `r_manager` TO `u`@`%`".to_string(),
+            "GRANT `r_read` TO `u`@`%` WITH ADMIN OPTION".to_string(),
+            "GRANT r_plain TO 'x'@'y'".to_string(),
+            // Not role grants:
+            "GRANT SELECT ON `shop`.`t` TO `u`@`%`".to_string(),
+            "GRANT `r1`, `r2` TO `u`@`%`".to_string(),
+            "GRANT PROXY ON 'u'@'%' TO 'v'@'%'".to_string(),
+        ]);
+        assert_eq!(scopes.len(), 3);
+        assert_eq!(scopes[0].role, "r_manager");
+        assert!(!scopes[0].admin_option);
+        assert_eq!(scopes[1].role, "r_read");
+        assert!(scopes[1].admin_option);
+        assert_eq!(scopes[2].role, "r_plain");
+    }
+
+    #[test]
+    fn role_grants_drop_the_account_host_part() {
+        // MySQL 8 always prints roles with a host; matching the roles editor
+        // by name requires the bare user part (regression: the raw
+        // "`r`@`%`" token used to become the role name verbatim).
+        let scopes = parse_role_grants(&[
+            "GRANT `r8`@`%` TO `u`@`%`".to_string(),
+            "GRANT 'quoted'@'10.0.0.%' TO 'u'@'%'".to_string(),
+            "GRANT `we``ird`@`localhost` TO `u`@`%`".to_string(),
+        ]);
+        assert_eq!(scopes.len(), 3);
+        assert_eq!(scopes[0].role, "r8");
+        assert_eq!(scopes[1].role, "quoted");
+        assert_eq!(scopes[2].role, "we`ird");
     }
 }

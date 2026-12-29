@@ -16,11 +16,9 @@
 
 use std::env;
 
-use dbobcat_lib::connections::manager::open_driver;
-use dbobcat_lib::connections::{
-    QueryPageRequest, ResolvedConnectionConfig, RowValue, SslMode,
-};
 use dbobcat_lib::connections::dialect::SqlDialect;
+use dbobcat_lib::connections::manager::open_driver;
+use dbobcat_lib::connections::{QueryPageRequest, ResolvedConnectionConfig, RowValue, SslMode};
 
 fn pg_url() -> Option<String> {
     env::var("DBOBCAT_PG_URL").ok()
@@ -86,7 +84,10 @@ async fn live_pg_full_path() {
     let tables = driver.list_tables(schema).await.expect("list tables");
     let names: Vec<_> = tables.iter().map(|t| t.name.clone()).collect();
     assert!(names.contains(&"books".to_string()), "books table present");
-    assert!(names.contains(&"authors".to_string()), "authors table present");
+    assert!(
+        names.contains(&"authors".to_string()),
+        "authors table present"
+    );
 
     let cols = driver
         .describe_table(schema, "books")
@@ -113,7 +114,11 @@ async fn live_pg_full_path() {
         })
         .await
         .expect("query page books");
-    assert!(page.rows.len() >= 5, "5 seeded books, got {}", page.rows.len());
+    assert!(
+        page.rows.len() >= 5,
+        "5 seeded books, got {}",
+        page.rows.len()
+    );
 
     let _ = driver.close().await;
 }
@@ -156,7 +161,11 @@ async fn live_my_full_path() {
         })
         .await
         .expect("query orders");
-    assert!(page.rows.len() >= 5, "5 seeded orders, got {}", page.rows.len());
+    assert!(
+        page.rows.len() >= 5,
+        "5 seeded orders, got {}",
+        page.rows.len()
+    );
     // `total` is DECIMAL(10,2); backend surfaces DECIMAL as string (no
     // Numeric variant in RowValue today — confirmed in mod.rs).
     // Columns arrive in ORDINAL_POSITION order: id, customer_id, total, placed_at.

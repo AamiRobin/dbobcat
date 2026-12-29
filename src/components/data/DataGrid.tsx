@@ -206,6 +206,8 @@ export interface DataGridProps {
   onDuplicateRow?: (rowIndex: number) => void;
   /** Undo the most recent pending change (Ctrl+Z / context menu). */
   onUndo?: () => void;
+  /** Stage `count` insert rows filled with type-aware generated values. */
+  onGenerateRows?: (count: number) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,6 +1182,11 @@ function GridCell({
       {!readOnly && handlers.onPasteRows && (
         <ContextMenuItem className="text-xs" onClick={() => handlers.onPasteRows?.()}>
           {t("grid.pasteRows")}
+        </ContextMenuItem>
+      )}
+      {!readOnly && handlers.onGenerateRows && (
+        <ContextMenuItem className="text-xs" onClick={() => handlers.onGenerateRows?.(10)}>
+          Generate data (10 rows)
         </ContextMenuItem>
       )}
       {!readOnly && !columnLocked && (

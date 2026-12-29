@@ -1376,6 +1376,8 @@ function DatabaseNode({
 }) {
   const { matcher, favoritesOnly, favorites } = useTreeFilter();
   const dialogs = useTreeDialogsStore();
+  const currentDb = useConnectionStore((s) => s.currentDb);
+  const selectDatabase = useConnectionStore((s) => s.selectDatabase);
   const [open, setOpen] = useState(defaultOpen);
   /** Cross-database move staged by drag & drop (source db + table). */
   const [pendingMove, setPendingMove] = useState<{ db: string; table: string } | null>(null);
@@ -1429,7 +1431,12 @@ function DatabaseNode({
     <li>
       <TreeRow
         open={forceOpen ? true : open}
-        onToggle={() => setOpen(!open)}
+        selected={currentDb === name}
+        // A single click makes this the session's default database (unqualified
+        // queries, including new query tabs, run against it); the chevron
+        // alone expands/collapses the object groups.
+        onToggle={() => void selectDatabase(name)}
+        onChevronToggle={() => setOpen(!open)}
         onDragOver={(e) => {
           // Only claim the drop for a table dragged from a different db.
           if (tableDragPayload && tableDragPayload.db !== name) e.preventDefault();

@@ -11,10 +11,7 @@ use tauri::async_runtime::spawn_blocking;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_store::StoreExt;
 
-
-use crate::connections::manager::{
-    open_driver, ConnectionManager, ConnectOptions,
-};
+use crate::connections::manager::{open_driver, ConnectOptions, ConnectionManager};
 use crate::connections::{
     ConnInfo, DbType, IsolationLevel, ResolvedConnectionConfig, SslMode, TxMode,
 };
@@ -108,10 +105,19 @@ fn migrate_plaintext_passphrases(
 ) -> bool {
     let mut migrated = false;
     for session in sessions.iter_mut() {
-        let Some(ssh) = session.ssh.as_mut() else { continue };
-        let SshAuth::Key { passphrase, .. } = &mut ssh.auth else { continue };
-        let Some(pw) = passphrase.clone().filter(|p| !p.is_empty()) else { continue };
-        if credentials.save_password(&key_entry_id(&session.id), &pw, None).is_ok() {
+        let Some(ssh) = session.ssh.as_mut() else {
+            continue;
+        };
+        let SshAuth::Key { passphrase, .. } = &mut ssh.auth else {
+            continue;
+        };
+        let Some(pw) = passphrase.clone().filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        if credentials
+            .save_password(&key_entry_id(&session.id), &pw, None)
+            .is_ok()
+        {
             *passphrase = None;
             migrated = true;
         }
@@ -159,7 +165,9 @@ pub(crate) fn resolve_config(
             port: 0,
             user: String::new(),
             password: None,
-            database: Some(crate::connections::sqlite::SqliteConnection::database_name(&session.host)),
+            database: Some(crate::connections::sqlite::SqliteConnection::database_name(
+                &session.host,
+            )),
             ssl_mode: SslMode::Disabled,
             ssl_files: None,
             ssh: None,
@@ -498,7 +506,11 @@ pub async fn settings_export_to_file(
             .unwrap_or(0);
         let doc = serde_json::Value::Object(map);
         std::fs::write(&path, serde_json::to_vec_pretty(&doc)?)?;
-        Ok(SettingsExportSummary { keys, sessions, path })
+        Ok(SettingsExportSummary {
+            keys,
+            sessions,
+            path,
+        })
     })
     .await
     .map_err(|e| AppError::Db(format!("export task failed: {e}")))?
@@ -524,9 +536,7 @@ pub async fn settings_import_from_file(
     spawn_blocking(move || {
         let raw = std::fs::read(&path)?;
         let imported: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&raw)
-            .map_err(|e| {
-                AppError::Config(format!("not a valid DBobcat settings export: {e}"))
-            })?;
+            .map_err(|e| AppError::Config(format!("not a valid DBobcat settings export: {e}")))?;
 
         let store = app.store(settings::SETTINGS_FILE)?;
         let mut summary = SettingsImportSummary {
@@ -566,7 +576,10 @@ mod settings_transfer_tests {
 
     #[test]
     fn merge_adds_new_and_updates_known_by_id() {
-        let existing = vec![json!({"id": "a", "name": "Old A"}), json!({"id": "b", "name": "B"})];
+        let existing = vec![
+            json!({"id": "a", "name": "Old A"}),
+            json!({"id": "b", "name": "B"}),
+        ];
         let incoming = vec![
             json!({"id": "a", "name": "New A"}),
             json!({"id": "c", "name": "C"}),

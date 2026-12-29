@@ -79,7 +79,9 @@ interface ChangesetsState {
   removeInsertRow: (tabId: string, rowId: string) => void;
   setInsertValue: (tabId: string, rowId: string, column: string, value: RowValue) => void;
   toggleDeleteRow: (tabId: string, rowIndex: number) => void;
-  clear: (tabId: string) => void;
+  /** `recordUndo=false` drops the changeset WITHOUT an undo entry (post
+   *  success — committed changes must not come back via Ctrl+Z). */
+  clear: (tabId: string, recordUndo?: boolean) => void;
   /** Drop a tab's changeset AND undo history (tab closed — not undoable). */
   purgeTab: (tabId: string) => void;
   /** Reverse the most recent pending change; no-op when history is empty. */
@@ -203,13 +205,15 @@ export const useChangesetStore = create<ChangesetsState>((set, get) => ({
       ...record(state, tabId, { k: "deleteToggle", rowIndex }),
     })),
 
-  clear: (tabId) =>
+  clear: (tabId, recordUndo = true) =>
     set((state) => {
       if (!(tabId in state.byTab)) return state;
       const snapshot = state.byTab[tabId];
       return {
         ...mutate(state, tabId, () => EMPTY_CHANGESET),
-        ...record(state, tabId, { k: "clear", snapshot }),
+        ...(recordUndo
+          ? record(state, tabId, { k: "clear", snapshot })
+          : null),
       };
     }),
 
@@ -330,6 +334,13 @@ export function getChangeset(tabId: string): GridChangeset {
  * submitted-change index back to its changeset origin, so per-row errors can
  * be reported and successful entries pruned precisely.
  */
+export interface PostPlan {
+  changes: RowChange[];
+  origins: PostOrigin[];
+  /** Column names by grid index — for mapping origins back to cell keys. */
+  columnNames: string[];
+}
+
 export function buildPostPlan(
   cs: GridChangeset,
   args: {
@@ -337,12 +348,7 @@ export function buildPostPlan(
     rows: RowValue[][];
     pkColumns: string[] | null; // null → full-row fallback decided by caller
   },
-): {
-  changes: RowChange[];
-  origins: PostOrigin[];
-  /** Column names by grid index — for mapping origins back to cell keys. */
-  columnNames: string[];
-} {
+): PostPlan {
   const { columns, rows, pkColumns } = args;
   const keyCols = pkColumns && pkColumns.length > 0 ? pkColumns : columns.map((c) => c.name);
   const columnNames = columns.map((c) => c.name);
@@ -402,6 +408,67 @@ export type PostOrigin =
   | { type: "delete"; rowIndex: number }
   | { type: "update"; rowIndex: number; columns: string[] }
   | { type: "insert"; rowId: string };
+
+/**
+ * Remove only the changeset entries whose posted change succeeded, keeping
+ * failed ones editable. `failed` holds the indexes of failing changes.
+ */
+export function pruneSucceeded(
+  tabId: string,
+  plan: PostPlan,
+  failed: Set<number>,
+): void {
+  const columns = plan.columnNames;
+
+  // Silent, idempotent state surgery — NOT the recorded mutations:
+  // (1) committed changes must not be resurrectable via Ctrl+Z, and
+  // (2) a delete the user unmarked while the post ran must stay unmarked
+  //     (toggle would re-mark it).
+  useChangesetStore.setState((state) => {
+    const cs = state.byTab[tabId];
+    if (!cs) return state;
+    let { updates, inserts, deletes } = cs;
+    for (let i = 0; i < plan.origins.length; i++) {
+      if (failed.has(i)) continue;
+      const origin = plan.origins[i];
+      switch (origin.type) {
+        case "delete":
+          if (deletes.has(origin.rowIndex)) {
+            if (deletes === cs.deletes) deletes = new Set(deletes);
+            deletes.delete(origin.rowIndex);
+          }
+          break;
+        case "insert":
+          if (inserts.some((r) => r.id === origin.rowId)) {
+            if (inserts === cs.inserts) inserts = [...inserts];
+            inserts = inserts.filter((r) => r.id !== origin.rowId);
+          }
+          break;
+        case "update":
+          for (const column of origin.columns) {
+            const colIndex = columns.indexOf(column);
+            if (colIndex < 0) continue;
+            const key = updateKey(origin.rowIndex, colIndex);
+            if (key in updates) {
+              if (updates === cs.updates) updates = { ...updates };
+              delete updates[key];
+            }
+          }
+          break;
+      }
+    }
+    if (
+      updates === cs.updates &&
+      inserts === cs.inserts &&
+      deletes === cs.deletes
+    ) {
+      return state;
+    }
+    return {
+      byTab: { ...state.byTab, [tabId]: { updates, inserts, deletes } },
+    };
+  });
+}
 
 interface ColumnMetaLike {
   name: string;

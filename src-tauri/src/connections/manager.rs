@@ -29,25 +29,25 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
-use crate::connections::tx::isolation_sql;
-use crate::connections::{IsolationLevel, TxLedger, TxMode, TxPhase};
-use crate::connections::DbType;
 use crate::connections::mysql::MysqlConnection;
 use crate::connections::postgres::PgConnection;
 use crate::connections::reconnect::{
     effective_keep_alive_sec, is_connection_lost, RECONNECT_ATTEMPTS, RECONNECT_BACKOFF_SECS,
 };
+use crate::connections::sql::build_fk_ref_sql;
 use crate::connections::sqlite::SqliteConnection;
 use crate::connections::traits::DbConnection;
+use crate::connections::tx::isolation_sql;
+use crate::connections::DbType;
 use crate::connections::{
     AlterUserRequest, ApplyChangesRequest, ApplyChangesResult, ColumnMeta, ConnInfo,
-    CreateUserRequest, DatabaseInfo, DistinctValue, EventMeta, ExecResult, FilterSpec,
-    FkRefValues, ForeignKeyMeta, GrantDetail, GrantRequest, ProcessInfo, QueryOutcome,
-    QueryPageRequest, QueryPageResult, ResolvedConnectionConfig, RowValue, RowsChunk,
-    RoutineKind, RoutineMeta, ServerInfo, ServerVariable, ShowCreateResult, StatusVariable,
-    TableDdl, TableMeta, TableSchemaData, TriggerMeta, TxState, UserMeta,
+    CreateUserRequest, DatabaseInfo, DistinctValue, EventMeta, ExecResult, FilterSpec, FkRefValues,
+    ForeignKeyMeta, GrantDetail, GrantRequest, ProcessInfo, QueryOutcome, QueryPageRequest,
+    QueryPageResult, ResolvedConnectionConfig, RoleGrantRequest, RoutineKind, RoutineMeta,
+    RowValue, RowsChunk, ServerInfo, ServerVariable, ShowCreateResult, StatusVariable, TableDdl,
+    TableMeta, TableSchemaData, TriggerMeta, TxState, UserMeta,
 };
-use crate::connections::sql::build_fk_ref_sql;
+use crate::connections::{IsolationLevel, TxLedger, TxMode, TxPhase};
 use crate::error::{AppError, Result};
 use crate::ssh::SshTunnelManager;
 
@@ -57,6 +57,11 @@ pub const CONN_STATUS_EVENT: &str = "connection://status";
 /// Backend event carrying a full transaction-ledger snapshot after every
 /// ledger change (Transactions UI Phase 1).
 pub const TX_STATE_EVENT: &str = "connection://tx";
+
+/// Backend event announcing the effective session default database after a
+/// reconnect fallback (the re-applied `USE` failed; the session silently
+/// runs on the saved default now, and the UI must follow).
+pub const CURRENT_DB_EVENT: &str = "connection://database";
 
 /// Link-state value carried by [`ConnStatusEvent`]; serialized as the
 /// lowercase wire string the frontend expects.
@@ -77,6 +82,16 @@ pub struct ConnStatusEvent {
     pub status: ConnStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+/// Payload of [`CURRENT_DB_EVENT`]. Mirrors `CurrentDbEvent` in
+/// `src/types/ipc.ts`.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentDbEvent {
+    pub conn_id: u32,
+    /// Database the session now resolves unqualified names against.
+    pub database: Option<String>,
 }
 
 /// Payload of [`TX_STATE_EVENT`]: the whole ledger snapshot plus an optional
@@ -195,6 +210,11 @@ enum ConnectionCommand {
         sql: String,
         reply: oneshot::Sender<Result<ExecResult>>,
     },
+    // Session default database (object-tree selection; MySQL `USE`).
+    UseDatabase {
+        database: String,
+        reply: oneshot::Sender<Result<()>>,
+    },
     // Phase 5: streamed reads for the export engine. Results flow through
     // `tx` (including startup errors); there is no separate reply.
     StreamTableRows {
@@ -244,6 +264,16 @@ enum ConnectionCommand {
     },
     GrantRevoke {
         req: GrantRequest,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    GrantRole {
+        req: RoleGrantRequest,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    SetDefaultRole {
+        user: String,
+        host: Option<String>,
+        role: Option<String>,
         reply: oneshot::Sender<Result<()>>,
     },
     ListProcesses {
@@ -319,6 +349,9 @@ struct ActorState {
     lost: bool,
     /// Remaining scheduled attempts in the current episode.
     attempts_left: u32,
+    /// Session default database (`USE`): re-applied after a silent
+    /// reconnect, which would otherwise drop back to the saved one.
+    current_db: Option<String>,
     /// Transaction ledger (Transactions UI Phase 1).
     tx: TxLedger,
 }
@@ -349,6 +382,22 @@ impl ActorState {
             return Some(note);
         }
         None
+    }
+
+    /// Announce the effective session default database (best-effort). Emitted
+    /// when a reconnect's `USE` re-apply fails: the session silently fell
+    /// back to the saved default, and a stale UI would point queries at a
+    /// database it merely imagines.
+    fn emit_db(&self, database: Option<String>) {
+        if let Some(app) = &self.app {
+            let _ = app.emit(
+                CURRENT_DB_EVENT,
+                CurrentDbEvent {
+                    conn_id: self.conn_id,
+                    database,
+                },
+            );
+        }
     }
 
     /// Emit a link-state transition to the frontend (best-effort).
@@ -413,7 +462,10 @@ impl ActorState {
 
     /// One silent reconnect attempt against the stored session parameters.
     /// Swaps the driver on success and repoints the registered tunnel id.
-    async fn attempt(&self, driver: &mut Box<dyn DbConnection>) -> std::result::Result<(), AppError> {
+    async fn attempt(
+        &mut self,
+        driver: &mut Box<dyn DbConnection>,
+    ) -> std::result::Result<(), AppError> {
         let ctx = self
             .reconnect
             .as_ref()
@@ -448,6 +500,21 @@ impl ActorState {
                     let mut conns = ctx.conns.lock().await;
                     if let Some(handle) = conns.get_mut(&self.conn_id) {
                         handle.tunnel_id = Some(id);
+                    }
+                }
+                // A runtime `USE` (object-tree selection) must survive the
+                // redial: re-apply it when it differs from the saved
+                // default. If the database is gone after the outage, fall
+                // back to the saved default instead of failing the redial.
+                if self.current_db.as_deref() != resolved.database.as_deref() {
+                    if let Some(db) = self.current_db.clone() {
+                        if driver.use_database(&db).await.is_err() {
+                            self.current_db = None;
+                            // The session fell back to the saved default —
+                            // tell the frontend or it keeps showing (and
+                            // autocompleting against) the unreachable db.
+                            self.emit_db(resolved.database.clone());
+                        }
                     }
                 }
                 Ok(())
@@ -516,7 +583,6 @@ pub async fn open_driver(config: &ResolvedConnectionConfig) -> Result<Box<dyn Db
 pub fn is_network_engine(engine: DbType) -> bool {
     matches!(engine, DbType::Mysql | DbType::Postgres)
 }
-
 
 /// Shared state of [`ConnectionManager`]; the manager is cheaply cloneable
 /// (Arc) so supervision tasks can outlive any single command call.
@@ -612,6 +678,7 @@ impl ConnectionManager {
             }),
             lost: false,
             attempts_left: 0,
+            current_db: resolved.database.clone(),
             tx: TxLedger::new(opts.tx_mode.unwrap_or_default(), opts.isolation),
         };
         tokio::spawn(connection_task(driver, cmd_rx, actor));
@@ -627,15 +694,14 @@ impl ConnectionManager {
 
         // Keep-alive ping loop (Phase 9-B): independent task that feeds Ping
         // commands into the serialized actor; sqlite never gets one.
-        if let Some(secs) =
-            effective_keep_alive_sec(resolved.engine, opts.keep_alive_sec)
-        {
+        if let Some(secs) = effective_keep_alive_sec(resolved.engine, opts.keep_alive_sec) {
             spawn_keep_alive(cmd_tx, Duration::from_secs(secs));
         }
 
         Ok(ConnInfo {
             conn_id,
             server_info,
+            database: resolved.database.clone(),
         })
     }
 
@@ -683,31 +749,26 @@ impl ConnectionManager {
         table: &str,
     ) -> Result<Vec<ColumnMeta>> {
         let (db, tbl) = (database.to_string(), table.to_string());
-        self.request(
-            conn_id,
-            move |reply| ConnectionCommand::DescribeTable {
-                database: db,
-                table: tbl,
-                reply,
-            },
-        )
+        self.request(conn_id, move |reply| ConnectionCommand::DescribeTable {
+            database: db,
+            table: tbl,
+            reply,
+        })
         .await
     }
 
     /// Read one page of table rows through the owning connection task.
-    pub async fn query_page(
-        &self,
-        conn_id: u32,
-        req: QueryPageRequest,
-    ) -> Result<QueryPageResult> {
+    pub async fn query_page(&self, conn_id: u32, req: QueryPageRequest) -> Result<QueryPageResult> {
         self.request(conn_id, |reply| ConnectionCommand::QueryPage { req, reply })
             .await
     }
 
     /// Drop the connection's cached column metadata (tree Refresh, after DDL).
     pub async fn clear_schema_cache(&self, conn_id: u32) -> Result<()> {
-        self.request(conn_id, |reply| ConnectionCommand::ClearSchemaCache { reply })
-            .await
+        self.request(conn_id, |reply| ConnectionCommand::ClearSchemaCache {
+            reply,
+        })
+        .await
     }
 
     /// Apply a batch of grid changes through the owning connection task.
@@ -719,8 +780,11 @@ impl ConnectionManager {
         conn_id: u32,
         req: ApplyChangesRequest,
     ) -> Result<ApplyChangesResult> {
-        self.request(conn_id, |reply| ConnectionCommand::ApplyChanges { req, reply })
-            .await
+        self.request(conn_id, |reply| ConnectionCommand::ApplyChanges {
+            req,
+            reply,
+        })
+        .await
     }
 
     /// Exact row count honouring the optional filter.
@@ -732,15 +796,12 @@ impl ConnectionManager {
         filter: Option<FilterSpec>,
     ) -> Result<Option<u64>> {
         let (db, tbl) = (database.to_string(), table.to_string());
-        self.request(
-            conn_id,
-            move |reply| ConnectionCommand::CountRows {
-                database: db,
-                table: tbl,
-                filter,
-                reply,
-            },
-        )
+        self.request(conn_id, move |reply| ConnectionCommand::CountRows {
+            database: db,
+            table: tbl,
+            filter,
+            reply,
+        })
         .await
     }
 
@@ -754,22 +815,15 @@ impl ConnectionManager {
         limit: u32,
         search: Option<&str>,
     ) -> Result<Vec<DistinctValue>> {
-        let (db, tbl, col) = (
-            database.to_string(),
-            table.to_string(),
-            column.to_string(),
-        );
-        self.request(
-            conn_id,
-            move |reply| ConnectionCommand::DistinctValues {
-                database: db,
-                table: tbl,
-                column: col,
-                limit,
-                search: search.map(|s| s.to_string()),
-                reply,
-            },
-        )
+        let (db, tbl, col) = (database.to_string(), table.to_string(), column.to_string());
+        self.request(conn_id, move |reply| ConnectionCommand::DistinctValues {
+            database: db,
+            table: tbl,
+            column: col,
+            limit,
+            search: search.map(|s| s.to_string()),
+            reply,
+        })
         .await
     }
 
@@ -790,9 +844,7 @@ impl ConnectionManager {
             .foreign_keys
             .iter()
             .find(|f| f.name == fk_name)
-            .ok_or_else(|| {
-                AppError::Db(format!("no foreign key named {fk_name:?} on {table}"))
-            })?
+            .ok_or_else(|| AppError::Db(format!("no foreign key named {fk_name:?} on {table}")))?
             .clone();
 
         let ref_db = fk.ref_db.as_deref().unwrap_or(database);
@@ -864,6 +916,19 @@ impl ConnectionManager {
         .await
     }
 
+    /// Switch the session's default database (MySQL `USE`): unqualified
+    /// statements — including every future query tab — resolve against it.
+    /// Drivers without a session default only accept the database they are
+    /// already on.
+    pub async fn use_database(&self, conn_id: u32, database: &str) -> Result<()> {
+        let db = database.to_string();
+        self.request(conn_id, move |reply| ConnectionCommand::UseDatabase {
+            database: db,
+            reply,
+        })
+        .await
+    }
+
     /// Full table structure (Phase 4 designer).
     pub async fn get_table_ddl(
         &self,
@@ -872,14 +937,11 @@ impl ConnectionManager {
         table: &str,
     ) -> Result<TableDdl> {
         let (db, tbl) = (database.to_string(), table.to_string());
-        self.request(
-            conn_id,
-            move |reply| ConnectionCommand::GetTableDdl {
-                database: db,
-                table: tbl,
-                reply,
-            },
-        )
+        self.request(conn_id, move |reply| ConnectionCommand::GetTableDdl {
+            database: db,
+            table: tbl,
+            reply,
+        })
         .await
     }
 
@@ -891,14 +953,13 @@ impl ConnectionManager {
         table: &str,
     ) -> Result<Vec<ForeignKeyMeta>> {
         let (db, tbl) = (database.to_string(), table.to_string());
-        self.request(
-            conn_id,
-            move |reply| ConnectionCommand::ListReferencingFks {
+        self.request(conn_id, move |reply| {
+            ConnectionCommand::ListReferencingFks {
                 database: db,
                 table: tbl,
                 reply,
-            },
-        )
+            }
+        })
         .await
     }
 
@@ -923,13 +984,12 @@ impl ConnectionManager {
         database: &str,
     ) -> Result<Vec<ForeignKeyMeta>> {
         let db = database.to_string();
-        self.request(
-            conn_id,
-            move |reply| ConnectionCommand::ListSchemaForeignKeys {
+        self.request(conn_id, move |reply| {
+            ConnectionCommand::ListSchemaForeignKeys {
                 database: db,
                 reply,
-            },
-        )
+            }
+        })
         .await
     }
 
@@ -950,15 +1010,12 @@ impl ConnectionManager {
         kind: RoutineKind,
     ) -> Result<ShowCreateResult> {
         let (db, n) = (database.to_string(), name.to_string());
-        self.request(
-            conn_id,
-            move |reply| ConnectionCommand::GetRoutineDdl {
-                database: db,
-                name: n,
-                kind,
-                reply,
-            },
-        )
+        self.request(conn_id, move |reply| ConnectionCommand::GetRoutineDdl {
+            database: db,
+            name: n,
+            kind,
+            reply,
+        })
         .await
     }
 
@@ -978,14 +1035,11 @@ impl ConnectionManager {
         name: &str,
     ) -> Result<ShowCreateResult> {
         let (db, n) = (database.to_string(), name.to_string());
-        self.request(
-            conn_id,
-            move |reply| ConnectionCommand::GetTriggerDdl {
-                database: db,
-                name: n,
-                reply,
-            },
-        )
+        self.request(conn_id, move |reply| ConnectionCommand::GetTriggerDdl {
+            database: db,
+            name: n,
+            reply,
+        })
         .await
     }
 
@@ -996,14 +1050,11 @@ impl ConnectionManager {
         name: &str,
     ) -> Result<ShowCreateResult> {
         let (db, n) = (database.to_string(), name.to_string());
-        self.request(
-            conn_id,
-            move |reply| ConnectionCommand::GetViewDdl {
-                database: db,
-                name: n,
-                reply,
-            },
-        )
+        self.request(conn_id, move |reply| ConnectionCommand::GetViewDdl {
+            database: db,
+            name: n,
+            reply,
+        })
         .await
     }
 
@@ -1023,22 +1074,22 @@ impl ConnectionManager {
         name: &str,
     ) -> Result<ShowCreateResult> {
         let (db, n) = (database.to_string(), name.to_string());
-        self.request(
-            conn_id,
-            move |reply| ConnectionCommand::GetEventDdl {
-                database: db,
-                name: n,
-                reply,
-            },
-        )
+        self.request(conn_id, move |reply| ConnectionCommand::GetEventDdl {
+            database: db,
+            name: n,
+            reply,
+        })
         .await
     }
 
     /// Execute one raw statement without client-side splitting — required
     /// for CREATE PROCEDURE/FUNCTION bodies that contain semicolons.
     pub async fn execute_single(&self, conn_id: u32, sql: String) -> Result<ExecResult> {
-        self.request(conn_id, |reply| ConnectionCommand::ExecuteSingle { sql, reply })
-            .await
+        self.request(conn_id, |reply| ConnectionCommand::ExecuteSingle {
+            sql,
+            reply,
+        })
+        .await
     }
 
     /// Stream every row of a table through `tx` in chunks (Phase 5 export).
@@ -1075,7 +1126,11 @@ impl ConnectionManager {
     ) -> Result<()> {
         let sender = self.sender_for(conn_id).await?;
         sender
-            .send(ConnectionCommand::StreamQueryRows { sql, chunk_size, tx })
+            .send(ConnectionCommand::StreamQueryRows {
+                sql,
+                chunk_size,
+                tx,
+            })
             .await
             .map_err(|_| connection_dropped())
     }
@@ -1129,8 +1184,11 @@ impl ConnectionManager {
     }
 
     pub async fn create_user(&self, conn_id: u32, req: CreateUserRequest) -> Result<()> {
-        self.request(conn_id, |reply| ConnectionCommand::CreateUser { req, reply })
-            .await
+        self.request(conn_id, |reply| ConnectionCommand::CreateUser {
+            req,
+            reply,
+        })
+        .await
     }
 
     pub async fn alter_user(
@@ -1149,12 +1207,7 @@ impl ConnectionManager {
         .await
     }
 
-    pub async fn drop_user(
-        &self,
-        conn_id: u32,
-        user: String,
-        host: Option<String>,
-    ) -> Result<()> {
+    pub async fn drop_user(&self, conn_id: u32, user: String, host: Option<String>) -> Result<()> {
         self.request(conn_id, move |reply| ConnectionCommand::DropUser {
             user,
             host,
@@ -1164,8 +1217,35 @@ impl ConnectionManager {
     }
 
     pub async fn grant_revoke(&self, conn_id: u32, req: GrantRequest) -> Result<()> {
-        self.request(conn_id, move |reply| ConnectionCommand::GrantRevoke { req, reply })
-            .await
+        self.request(conn_id, move |reply| ConnectionCommand::GrantRevoke {
+            req,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn grant_role(&self, conn_id: u32, req: RoleGrantRequest) -> Result<()> {
+        self.request(conn_id, move |reply| ConnectionCommand::GrantRole {
+            req,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn set_default_role(
+        &self,
+        conn_id: u32,
+        user: String,
+        host: Option<String>,
+        role: Option<String>,
+    ) -> Result<()> {
+        self.request(conn_id, move |reply| ConnectionCommand::SetDefaultRole {
+            user,
+            host,
+            role,
+            reply,
+        })
+        .await
     }
 
     pub async fn list_processes(&self, conn_id: u32) -> Result<Vec<ProcessInfo>> {
@@ -1221,16 +1301,18 @@ impl ConnectionManager {
 
     /// Switch auto ↔ manual. Refused manual→auto while a tx is open.
     pub async fn tx_set_mode(&self, conn_id: u32, mode: TxMode) -> Result<()> {
-        self.request(conn_id, move |reply| {
-            ConnectionCommand::TxSetMode { mode, reply }
+        self.request(conn_id, move |reply| ConnectionCommand::TxSetMode {
+            mode,
+            reply,
         })
         .await
     }
 
     /// Apply a new session isolation level. Refused while a tx is open.
     pub async fn tx_set_isolation(&self, conn_id: u32, level: IsolationLevel) -> Result<()> {
-        self.request(conn_id, move |reply| {
-            ConnectionCommand::TxSetIsolation { level, reply }
+        self.request(conn_id, move |reply| ConnectionCommand::TxSetIsolation {
+            level,
+            reply,
         })
         .await
     }
@@ -1343,16 +1425,23 @@ fn feed_outcomes_to_ledger(
     let mut last_was_result_set = false;
     for outcome in outcomes {
         match outcome {
-            QueryOutcome::ResultSet { sql: Some(sql), rows, .. } => {
-                let duplicate =
-                    last_was_result_set && last_sql == Some(sql.as_str());
+            QueryOutcome::ResultSet {
+                sql: Some(sql),
+                rows,
+                ..
+            } => {
+                let duplicate = last_was_result_set && last_sql == Some(sql.as_str());
                 if !duplicate {
                     ledger.on_statement_ok(dialect, sql, rows.len() as u64);
                 }
                 last_sql = Some(sql.as_str());
                 last_was_result_set = true;
             }
-            QueryOutcome::Exec { affected, sql: Some(sql), .. } => {
+            QueryOutcome::Exec {
+                affected,
+                sql: Some(sql),
+                ..
+            } => {
                 ledger.on_statement_ok(dialect, sql, *affected);
                 last_sql = Some(sql.as_str());
                 last_was_result_set = false;
@@ -1373,8 +1462,7 @@ fn feed_outcomes_to_ledger(
 /// (single-statement execute / apply-changes): PostgreSQL's driver error
 /// text carries the state or message verbatim.
 fn message_aborts_tx(message: &str) -> bool {
-    message.contains("25P02")
-        || message.contains("current transaction is aborted")
+    message.contains("25P02") || message.contains("current transaction is aborted")
 }
 
 /// The per-connection actor loop.
@@ -1477,10 +1565,9 @@ async fn connection_task(
                 filter,
                 reply,
             } => {
-                run_cmd!(
-                    reply,
-                    async { driver.count_rows(&database, &table, filter.as_ref()).await }
-                );
+                run_cmd!(reply, async {
+                    driver.count_rows(&database, &table, filter.as_ref()).await
+                });
             }
             ConnectionCommand::DistinctValues {
                 database,
@@ -1490,14 +1577,11 @@ async fn connection_task(
                 search,
                 reply,
             } => {
-                run_cmd!(
-                    reply,
-                    async {
-                        driver
-                            .distinct_values(&database, &table, &column, limit, search.as_deref())
-                            .await
-                    }
-                );
+                run_cmd!(reply, async {
+                    driver
+                        .distinct_values(&database, &table, &column, limit, search.as_deref())
+                        .await
+                });
             }
             ConnectionCommand::RunScript {
                 sql,
@@ -1528,8 +1612,15 @@ async fn connection_task(
             } => {
                 run_cmd!(reply, driver.get_table_ddl(&database, &table));
             }
-            ConnectionCommand::ListReferencingFks { database, table, reply } => {
-                run_cmd!(reply, driver.list_referencing_foreign_keys(&database, &table));
+            ConnectionCommand::ListReferencingFks {
+                database,
+                table,
+                reply,
+            } => {
+                run_cmd!(
+                    reply,
+                    driver.list_referencing_foreign_keys(&database, &table)
+                );
             }
             ConnectionCommand::ListSchemaColumns { database, reply } => {
                 run_cmd!(reply, driver.list_schema_columns(&database));
@@ -1616,7 +1707,11 @@ async fn connection_task(
                     let _ = tx.send(Err(err)).await;
                 }
             }
-            ConnectionCommand::StreamQueryRows { sql, chunk_size, tx } => {
+            ConnectionCommand::StreamQueryRows {
+                sql,
+                chunk_size,
+                tx,
+            } => {
                 ensure_live!();
                 if let Err(err) = driver.stream_query_rows(&sql, chunk_size, tx.clone()).await {
                     st.classify_message(&err.to_string());
@@ -1677,28 +1772,54 @@ async fn connection_task(
                 run_cmd!(reply, driver.list_users());
             }
             ConnectionCommand::ShowUserGrants { user, host, reply } => {
-                run_cmd!(
-                    reply,
-                    async { driver.show_user_grants(&user, host.as_deref()).await }
-                );
+                run_cmd!(reply, async {
+                    driver.show_user_grants(&user, host.as_deref()).await
+                });
             }
             ConnectionCommand::CreateUser { req, reply } => {
                 run_cmd!(reply, driver.create_user(&req));
             }
-            ConnectionCommand::AlterUser { user, host, req, reply } => {
-                run_cmd!(
-                    reply,
-                    async { driver.alter_user(&user, host.as_deref(), &req).await }
-                );
+            ConnectionCommand::UseDatabase { database, reply } => {
+                ensure_live!();
+                let result = driver.use_database(&database).await;
+                st.classify(&result);
+                if result.is_ok() {
+                    st.current_db = Some(database);
+                }
+                let _ = reply.send(result);
+            }
+            ConnectionCommand::AlterUser {
+                user,
+                host,
+                req,
+                reply,
+            } => {
+                run_cmd!(reply, async {
+                    driver.alter_user(&user, host.as_deref(), &req).await
+                });
             }
             ConnectionCommand::DropUser { user, host, reply } => {
-                run_cmd!(
-                    reply,
-                    async { driver.drop_user(&user, host.as_deref()).await }
-                );
+                run_cmd!(reply, async {
+                    driver.drop_user(&user, host.as_deref()).await
+                });
             }
             ConnectionCommand::GrantRevoke { req, reply } => {
                 run_cmd!(reply, driver.grant_revoke(&req));
+            }
+            ConnectionCommand::GrantRole { req, reply } => {
+                run_cmd!(reply, driver.grant_role(&req));
+            }
+            ConnectionCommand::SetDefaultRole {
+                user,
+                host,
+                role,
+                reply,
+            } => {
+                run_cmd!(reply, async {
+                    driver
+                        .set_default_role(&user, host.as_deref(), role.as_deref())
+                        .await
+                });
             }
             ConnectionCommand::ListProcesses { reply } => {
                 run_cmd!(reply, driver.list_processes());
@@ -1708,10 +1829,9 @@ async fn connection_task(
                 query_only,
                 reply,
             } => {
-                run_cmd!(
-                    reply,
-                    async { driver.kill_process(process_id, query_only).await }
-                );
+                run_cmd!(reply, async {
+                    driver.kill_process(process_id, query_only).await
+                });
             }
             ConnectionCommand::ListVariables { reply } => {
                 run_cmd!(reply, driver.list_variables());
@@ -1722,9 +1842,7 @@ async fn connection_task(
             ConnectionCommand::TxCommit { reply } => {
                 ensure_live!();
                 if st.tx.phase != TxPhase::Open {
-                    let _ = reply.send(Err(AppError::Db(
-                        "no open transaction to commit".into(),
-                    )));
+                    let _ = reply.send(Err(AppError::Db("no open transaction to commit".into())));
                     continue;
                 }
                 let result = driver.execute("COMMIT").await;
@@ -1745,9 +1863,8 @@ async fn connection_task(
                 ensure_live!();
                 // Allowed from Open AND Aborted (the only way out of 25P02).
                 if st.tx.phase == TxPhase::Idle {
-                    let _ = reply.send(Err(AppError::Db(
-                        "no open transaction to roll back".into(),
-                    )));
+                    let _ =
+                        reply.send(Err(AppError::Db("no open transaction to roll back".into())));
                     continue;
                 }
                 let result = driver.execute("ROLLBACK").await;

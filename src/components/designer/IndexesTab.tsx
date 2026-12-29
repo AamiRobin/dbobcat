@@ -4,6 +4,7 @@ import { emptyIndex } from "@/components/designer/column-utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { formatByteSize } from "@/lib/grid-columns";
 import type { ColumnDef, IndexKind, IndexMeta } from "@/types/ipc";
 
 const KIND_LABELS: Record<IndexKind, string> = {
@@ -57,6 +58,12 @@ export function IndexesTab({
     onChange([...indexes, copy]);
   };
 
+  // On-disk sizes (HeidiSQL 12.21): a bar behind the size number, scaled to
+  // the table's largest index. Hidden entirely when the server reports no
+  // sizes (SQLite, MyISAM-only, restricted accounts).
+  const maxSize = Math.max(...indexes.map((ix) => ix.sizeBytes ?? 0), 0);
+  const showSizes = maxSize > 0;
+
   return (
     <div className="flex flex-col gap-3 p-3">
       <datalist id="designer-index-column-options">
@@ -106,7 +113,22 @@ export function IndexesTab({
                 aria-label="Index name"
               />
 
-              <div className="ml-auto flex items-center gap-0.5">
+              {showSizes && typeof ix.sizeBytes === "number" && ix.sizeBytes > 0 && (
+                <span className="ml-auto flex items-center gap-1.5" title="Size on disk">
+                  {/* Heidi's size bar: proportional to the largest index. */}
+                  <span className="relative h-1.5 w-14 overflow-hidden rounded-sm bg-muted">
+                    <span
+                      className="absolute inset-y-0 left-0 rounded-sm bg-primary/60"
+                      style={{ width: `${Math.max((ix.sizeBytes / maxSize) * 100, 2)}%` }}
+                    />
+                  </span>
+                  <span className="text-[10px] tabular-nums text-muted-foreground">
+                    {formatByteSize(ix.sizeBytes)}
+                  </span>
+                </span>
+              )}
+
+              <div className={showSizes ? "flex items-center gap-0.5" : "ml-auto flex items-center gap-0.5"}>
                 <Button variant="ghost" size="icon-xs" onClick={() => duplicate(i)} aria-label="Duplicate index">
                   <Copy />
                 </Button>

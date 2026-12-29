@@ -13,8 +13,8 @@ use crate::connections::manager::ConnectionManager;
 use crate::connections::postgres::AlterPlan;
 use crate::connections::{
     alter_builder, postgres as pg, sqlite as lite, ForeignKeyMeta, IndexMeta, MaintenanceOp,
-    MaintenanceResult, ObjectKind, ObjectOpResult, QueryOutcome, RowValue, RoutineKind,
-    RoutineMeta, ShowCreateResult, TableDdl,
+    MaintenanceResult, ObjectKind, ObjectOpResult, QueryOutcome, RoutineKind, RoutineMeta,
+    RowValue, ShowCreateResult, TableDdl,
 };
 use crate::connections::{AlterResult, CreateTableRequest, EventMeta, TriggerMeta};
 use crate::error::{AppError, Result};
@@ -42,7 +42,10 @@ pub async fn obj_list_indexes(
     db: String,
     table: String,
 ) -> Result<Vec<IndexMeta>> {
-    Ok(connections.get_table_ddl(conn_id, &db, &table).await?.indexes)
+    Ok(connections
+        .get_table_ddl(conn_id, &db, &table)
+        .await?
+        .indexes)
 }
 
 /// Foreign keys of a table — same single-source-of-truth projection.
@@ -111,8 +114,7 @@ pub async fn obj_alter_table(
     let dialect = connections.server_info(conn_id).await?.dialect;
     let plan = match dialect {
         SqlDialect::Mysql => {
-            let p =
-                alter_builder::build_alter_table(&db, &table, &current, &desired_ddl)?;
+            let p = alter_builder::build_alter_table(&db, &table, &current, &desired_ddl)?;
             AlterPlan {
                 statements: p.statements,
                 warnings: p.warnings,
@@ -201,8 +203,7 @@ fn outcome_result_text(outcomes: &[QueryOutcome]) -> String {
         match outcome {
             QueryOutcome::ResultSet { rows, .. } => {
                 for row in rows {
-                    let cells: Vec<String> =
-                        row.iter().map(row_value_text).collect();
+                    let cells: Vec<String> = row.iter().map(row_value_text).collect();
                     lines.push(cells.join(" · "));
                 }
             }
@@ -263,7 +264,11 @@ pub async fn obj_drop_objects(
                 ok: false,
                 error: Some(error),
             }),
-            None => results.push(ObjectOpResult { name: req.name, ok: true, error: None }),
+            None => results.push(ObjectOpResult {
+                name: req.name,
+                ok: true,
+                error: None,
+            }),
         }
     }
     Ok(results)
@@ -336,14 +341,14 @@ pub async fn obj_copy_table(
     let dialect = connections.server_info(conn_id).await?.dialect;
     if dst_db != src_db && dialect != SqlDialect::Mysql {
         return Err(AppError::Unsupported(match dialect {
-            SqlDialect::Postgres => {
-                "cross-database copies are not supported by PostgreSQL".into()
-            }
+            SqlDialect::Postgres => "cross-database copies are not supported by PostgreSQL".into(),
             _ => "SQLite tables live in a single database file".into(),
         }));
     }
 
-    let ddl = connections.get_table_ddl(conn_id, &src_db, &src_table).await?;
+    let ddl = connections
+        .get_table_ddl(conn_id, &src_db, &src_table)
+        .await?;
     let request = build_copy_request(&ddl, name, copy_indexes, copy_fks);
     let create_sql = match dialect {
         SqlDialect::Mysql => alter_builder::build_create_table(&dst_db, &request)?,
@@ -373,10 +378,13 @@ pub async fn obj_copy_table(
     if let Some(message) = first_error_message(&insert_outcomes) {
         return Err(AppError::Db(format!("{message} — in: {insert_sql}")));
     }
-    Ok(insert_outcomes.iter().filter_map(|o| match o {
-        QueryOutcome::Exec { affected, .. } => Some(*affected),
-        _ => None,
-    }).sum())
+    Ok(insert_outcomes
+        .iter()
+        .filter_map(|o| match o {
+            QueryOutcome::Exec { affected, .. } => Some(*affected),
+            _ => None,
+        })
+        .sum())
 }
 
 #[tauri::command]
@@ -450,12 +458,15 @@ pub async fn obj_truncate_tables(
                 ok: false,
                 error: Some(error),
             }),
-            None => results.push(ObjectOpResult { name, ok: true, error: None }),
+            None => results.push(ObjectOpResult {
+                name,
+                ok: true,
+                error: None,
+            }),
         }
     }
     Ok(results)
 }
-
 
 /// One table's bulk-alter request (HeidiSQL "bulk table editor" parity):
 /// move to another database and/or change engine/charset/collation.
@@ -545,7 +556,11 @@ pub async fn obj_bulk_alter_tables(
                 ok: false,
                 error: Some(error),
             }),
-            None => results.push(ObjectOpResult { name, ok: true, error: None }),
+            None => results.push(ObjectOpResult {
+                name,
+                ok: true,
+                error: None,
+            }),
         }
     }
     Ok(results)
@@ -554,7 +569,6 @@ pub async fn obj_bulk_alter_tables(
 // ---------------------------------------------------------------------------
 // Views / routines / triggers / events
 // ---------------------------------------------------------------------------
-
 
 #[tauri::command]
 pub async fn obj_list_routines(

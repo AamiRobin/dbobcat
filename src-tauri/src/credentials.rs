@@ -147,7 +147,12 @@ impl CredentialStore {
             None => (random_bytes(DEVICE_KEY_LEN), random_bytes(SALT_LEN)),
         };
         let nonce = random_bytes(NONCE_LEN);
-        let payload = encrypt_entries(&entries, kdf_input(master, &device_key).as_slice(), &salt, &nonce)?;
+        let payload = encrypt_entries(
+            &entries,
+            kdf_input(master, &device_key).as_slice(),
+            &salt,
+            &nonce,
+        )?;
 
         write_atomic(
             &self.path,
@@ -182,7 +187,10 @@ impl CredentialStore {
 
 /// Decrypt a stored blob into the entry map.
 fn decrypt_blob(blob: &StoredBlob, master: Option<&str>) -> Result<EntryMap> {
-    let key = derive_key(kdf_input(master, blob.device_key.as_slice()).as_slice(), &blob.salt);
+    let key = derive_key(
+        kdf_input(master, blob.device_key.as_slice()).as_slice(),
+        &blob.salt,
+    );
     let cipher = Aes256Gcm::new(&key_array(&key));
     let nonce: [u8; NONCE_LEN] = blob
         .nonce
@@ -217,7 +225,9 @@ struct StoredBlob {
 
 impl StoredBlob {
     fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(MAGIC.len() + DEVICE_KEY_LEN + self.salt.len() + self.nonce.len() + self.payload.len());
+        let mut out = Vec::with_capacity(
+            MAGIC.len() + DEVICE_KEY_LEN + self.salt.len() + self.nonce.len() + self.payload.len(),
+        );
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&self.device_key);
         out.extend_from_slice(&self.salt);
@@ -279,8 +289,9 @@ fn encrypt_entries(
     let cipher = Aes256Gcm::new(&key_array(&key));
     let plaintext = serde_json::to_vec(entries)
         .map_err(|e| AppError::Config(format!("cannot serialize credentials: {e}")))?;
-    let nonce_arr: [u8; NONCE_LEN] =
-        nonce.try_into().map_err(|_| AppError::Config("bad nonce length".into()))?;
+    let nonce_arr: [u8; NONCE_LEN] = nonce
+        .try_into()
+        .map_err(|_| AppError::Config("bad nonce length".into()))?;
     cipher
         .encrypt(&nonce_arr.into(), plaintext.as_ref())
         .map_err(|_| AppError::Config("credential encryption failed".into()))
@@ -316,8 +327,7 @@ fn set_private_file_perms(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ =
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
     #[cfg(not(unix))]
     {
@@ -347,10 +357,7 @@ mod tests {
 
     /// Unique temp file per test invocation so parallel tests don't clash.
     fn temp_store(tag: &str) -> CredentialStore {
-        let dir = std::env::temp_dir().join(format!(
-            "dbobcat-cred-{}-{tag}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("dbobcat-cred-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // First argon2 derivation creates the file; fine to do once here.
@@ -365,16 +372,28 @@ mod tests {
 
         store.save_password("s1", "hunter2", None).unwrap();
         store.save_password("s2", "p@ss w0rd\"`'\\", None).unwrap();
-        assert_eq!(store.get_password("s1", None).unwrap().as_deref(), Some("hunter2"));
-        assert_eq!(store.get_password("s2", None).unwrap().as_deref(), Some("p@ss w0rd\"`'\\"));
+        assert_eq!(
+            store.get_password("s1", None).unwrap().as_deref(),
+            Some("hunter2")
+        );
+        assert_eq!(
+            store.get_password("s2", None).unwrap().as_deref(),
+            Some("p@ss w0rd\"`'\\")
+        );
 
         // Overwrite replaces the previous value.
         store.save_password("s1", "updated", None).unwrap();
-        assert_eq!(store.get_password("s1", None).unwrap().as_deref(), Some("updated"));
+        assert_eq!(
+            store.get_password("s1", None).unwrap().as_deref(),
+            Some("updated")
+        );
 
         store.delete_password("s1", None).unwrap();
         assert_eq!(store.get_password("s1", None).unwrap(), None);
-        assert_eq!(store.get_password("s2", None).unwrap().as_deref(), Some("p@ss w0rd\"`'\\"));
+        assert_eq!(
+            store.get_password("s2", None).unwrap().as_deref(),
+            Some("p@ss w0rd\"`'\\")
+        );
 
         // Deleting an absent id is a no-op.
         store.delete_password("nope", None).unwrap();
@@ -383,10 +402,7 @@ mod tests {
     #[test]
     fn state_survives_reload() {
         let tag = "reload";
-        let dir = std::env::temp_dir().join(format!(
-            "dbobcat-cred-{}-{tag}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("dbobcat-cred-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(CREDENTIALS_FILE);
@@ -398,7 +414,10 @@ mod tests {
         {
             // A fresh instance reads the persisted device key + ciphertext.
             let store = CredentialStore::load(&path).unwrap();
-            assert_eq!(store.get_password("sess-a", None).unwrap().as_deref(), Some("secret-a"));
+            assert_eq!(
+                store.get_password("sess-a", None).unwrap().as_deref(),
+                Some("secret-a")
+            );
         }
     }
 
@@ -408,7 +427,10 @@ mod tests {
         store.save_password("s", "pw", None).unwrap();
 
         // Device-key mode works...
-        assert_eq!(store.get_password("s", None).unwrap().as_deref(), Some("pw"));
+        assert_eq!(
+            store.get_password("s", None).unwrap().as_deref(),
+            Some("pw")
+        );
         // ...but a different KDF input cannot decrypt the payload.
         let err = store.get_password("s", Some("wrong-master")).unwrap_err();
         assert!(matches!(err, AppError::Config(_)));
@@ -419,16 +441,18 @@ mod tests {
         // A store written under a master password stays readable with it and
         // unreadable without — same file format, different KDF input.
         let tag = "mastermode";
-        let dir = std::env::temp_dir().join(format!(
-            "dbobcat-cred-{}-{tag}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("dbobcat-cred-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = CredentialStore::load(dir.join(CREDENTIALS_FILE)).unwrap();
-        store.save_password("m", "mpw", Some("correct horse")).unwrap();
+        store
+            .save_password("m", "mpw", Some("correct horse"))
+            .unwrap();
         assert_eq!(
-            store.get_password("m", Some("correct horse")).unwrap().as_deref(),
+            store
+                .get_password("m", Some("correct horse"))
+                .unwrap()
+                .as_deref(),
             Some("mpw")
         );
         assert!(store.get_password("m", None).is_err());
@@ -442,10 +466,7 @@ mod tests {
     #[test]
     fn rejects_garbage_files() {
         let tag = "garbage";
-        let dir = std::env::temp_dir().join(format!(
-            "dbobcat-cred-{}-{tag}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("dbobcat-cred-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(CREDENTIALS_FILE);

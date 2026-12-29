@@ -27,6 +27,7 @@ import {
   type DataPageParams,
 } from "@/lib/db-queries";
 import { base64ToBytes } from "@/lib/blob-view";
+import { generateRow } from "@/lib/data-gen";
 import { readNumberPref, writePref } from "@/lib/ui-prefs";
 import {
   exportGridData,
@@ -934,6 +935,22 @@ function DataViewInner({
   }, [columnsMeta, tabId]);
 
   /**
+   * Heidi-style "Generate data": stage insert rows filled with type-aware
+   * fake values (int/decimal/varchar+cap/enum/date/…, see lib/data-gen).
+   */
+  const onGenerateRows = useCallback(
+    (count: number) => {
+      const store = useChangesetStore.getState();
+      for (let i = 0; i < count; i++) {
+        const values = generateRow(columnsMeta, Math.random);
+        store.addInsertRow(tabId, values);
+      }
+      notify.success(`Generated ${count} row${count === 1 ? "" : "s"}.`);
+    },
+    [columnsMeta, tabId],
+  );
+
+  /**
    * Quick filter from the cell context menu REPLACES every active term
    * (Heidi semantics: a quick filter is a fresh question, not an addition).
    */
@@ -1066,6 +1083,7 @@ function DataViewInner({
             onQuickFilter={onQuickFilter}
             onMoreValues={setDistinctColumn}
             onPasteRows={onPasteRows}
+            onGenerateRows={onGenerateRows}
             onCopyAs={onCopyAs}
             copyAsUpdateEnabled={canCopyAsUpdate}
             fkByColumn={fkByColumn}

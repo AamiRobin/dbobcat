@@ -1,10 +1,18 @@
 import { create } from "zustand";
 
+import { useDatabase } from "@/lib/db-queries";
+import { notify } from "@/lib/toast";
 import { ipc, onBackendEvent } from "@/lib/ipc";
 import { log } from "@/stores/log";
 import { useTabsStore } from "@/stores/tabs";
 import { shouldAskOnDisconnect, useTransactionStore } from "@/stores/transaction";
-import type { ConnInfo, ConnStatusEvent, DbType, ServerInfo } from "@/types/ipc";
+import type {
+  ConnInfo,
+  ConnStatusEvent,
+  CurrentDbEvent,
+  DbType,
+  ServerInfo,
+} from "@/types/ipc";
 
 export type ConnectionStatus = "disconnected" | "connecting" | "connected" | "error";
 
@@ -30,6 +38,8 @@ interface ConnectionState {
   link: LinkState;
   connId: number | null;
   serverInfo: ServerInfo | null;
+  /** Session default database ("USE") — the query tab's execution target. */
+  currentDb: string | null;
   session: ActiveSession | null;
   error: string | null;
 
@@ -42,6 +52,12 @@ interface ConnectionState {
     user: string;
     color?: string | null;
   }) => Promise<boolean>;
+  /**
+   * Make `db` the session's default database (backend `USE`; SQLite's
+   * single file is always current). Errors are logged + toasted, not
+   * thrown — callers just fire-and-forget.
+   */
+  selectDatabase: (db: string) => Promise<void>;
   disconnect: () => Promise<void>;
 }
 
@@ -55,6 +71,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
   link: "ok",
   connId: null,
   serverInfo: null,
+  currentDb: null,
   session: null,
   error: null,
 
@@ -78,6 +95,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         link: "ok",
         connId: info.connId,
         serverInfo: info.serverInfo,
+        currentDb: info.database,
         session: {
           sessionId: session.id,
           name: session.name,
@@ -111,11 +129,32 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         link: "ok",
         connId: null,
         serverInfo: null,
+        currentDb: null,
         session: null,
         error: message,
       });
       log("error", `Connection failed: ${message}`);
       return false;
+    }
+  },
+
+  /**
+   * Make `db` the session's default database. SQLite's single file is
+   * always the current database, so no round trip happens there.
+   */
+  selectDatabase: async (db) => {
+    const { connId, serverInfo } = get();
+    if (connId === null) return;
+    try {
+      if (serverInfo?.dialect !== "sqlite") {
+        await useDatabase(connId, db);
+      }
+      set({ currentDb: db });
+      log("info", `\`${db}\` is now the session's default database.`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log("error", `Cannot switch to \`${db}\`: ${message}`);
+      notify.error(`Cannot switch to \`${db}\`: ${message}`);
     }
   },
 
@@ -129,7 +168,14 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     }
     const connId = get().connId;
     if (connId === null) {
-      set({ status: "disconnected", link: "ok", connId: null, serverInfo: null, session: null });
+      set({
+        status: "disconnected",
+        link: "ok",
+        connId: null,
+        serverInfo: null,
+        currentDb: null,
+        session: null,
+      });
       return;
     }
     try {
@@ -145,6 +191,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         link: "ok",
         connId: null,
         serverInfo: null,
+        currentDb: null,
         session: null,
         error: null,
       });
@@ -186,4 +233,30 @@ export function installConnStatusListener(): Promise<() => void> {
         break;
     }
   });
+}
+
+/**
+ * React to a reconnect fallback: the re-applied `USE` failed, the session
+ * silently runs on the saved default now. The store must follow or the
+ * query-tab picker (and every unqualified statement) targets a database the
+ * backend no longer has. Exported for tests; the backend event carries the
+ * connection id so stale events after a disconnect are ignored.
+ */
+export function applyCurrentDbEvent(event: CurrentDbEvent): void {
+  const { connId, currentDb } = useConnectionStore.getState();
+  if (connId === null || connId !== event.connId) return;
+  if (currentDb === event.database) return;
+  useConnectionStore.setState({ currentDb: event.database });
+  const target = event.database ? `\`${event.database}\`` : "no database";
+  const message = `\`${currentDb ?? "?"}\` is unavailable after reconnect — session fell back to ${target}.`;
+  log("warn", message);
+  notify.warning(message);
+}
+
+/**
+ * Subscribe to session-default-database fallbacks (`connection://database`).
+ * Installed once by App, next to the status listener.
+ */
+export function installSessionDatabaseListener(): Promise<() => void> {
+  return onBackendEvent<CurrentDbEvent>("connection://database", applyCurrentDbEvent);
 }

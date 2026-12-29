@@ -7,9 +7,7 @@
 use tauri::State;
 
 use crate::connections::manager::ConnectionManager;
-use crate::connections::{
-    ApplyChangesRequest, ApplyChangesResult, FilterSpec, QueryPageResult,
-};
+use crate::connections::{ApplyChangesRequest, ApplyChangesResult, FilterSpec, QueryPageResult};
 use crate::error::Result;
 
 #[tauri::command]
@@ -71,7 +69,14 @@ pub async fn data_distinct_values(
     search: Option<String>,
 ) -> Result<Vec<crate::connections::DistinctValue>> {
     connections
-        .distinct_values(conn_id, &db, &table, &column, limit.unwrap_or(200), search.as_deref())
+        .distinct_values(
+            conn_id,
+            &db,
+            &table,
+            &column,
+            limit.unwrap_or(200),
+            search.as_deref(),
+        )
         .await
 }
 

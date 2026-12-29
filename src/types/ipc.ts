@@ -113,6 +113,8 @@ export interface ServerInfo {
 export interface ConnInfo {
   connId: number;
   serverInfo: ServerInfo;
+  /** Session default database the connection opened with; null when none. */
+  database: string | null;
 }
 
 /**
@@ -462,6 +464,13 @@ export interface IndexMeta {
   /** Indexed columns in order (prefix lengths are not modelled). */
   columns: string[];
   comment?: string | null;
+  /**
+   * On-disk size when the server reports it (HeidiSQL 12.21 parity):
+   * MySQL/MariaDB via `mysql.innodb_index_stats`, PostgreSQL via
+   * `pg_relation_size`; null on SQLite, non-InnoDB tables and restricted
+   * accounts. Display-only — never sent back in ALTER payloads.
+   */
+  sizeBytes?: number | null;
 }
 
 /** One FOREIGN KEY constraint; `refDb` null means "same database". */
@@ -729,6 +738,8 @@ export interface SqlDumpOptions {
   /** Empty the table before re-inserting its rows. */
   truncateBefore: boolean;
   hexBlobs: boolean;
+  /** One file per object under `<dir>/<db>/` (HeidiSQL "Directory" mode). */
+  perTableFiles: boolean;
 }
 
 export type DumpWhat = "structure_and_data" | "structure" | "data";
@@ -834,6 +845,15 @@ export interface UserMeta {
   /** MySQL ACCOUNT LOCK; PG maps non-login roles here. */
   locked: boolean;
   maxConnections?: number | null;
+  /** MySQL ssl_type: "ANY" | "X509" | "SPECIFIED". */
+  sslType?: string | null;
+  sslCipher?: string | null;
+  x509Issuer?: string | null;
+  x509Subject?: string | null;
+  /** Length of the stored password hash (feeds account-problem flags). */
+  passwordHashLen?: number | null;
+  /** MariaDB is_role — the account is a role, not a login account. */
+  isRole?: boolean | null;
 }
 
 /** One parsed privilege scope of a GRANT. */
@@ -844,12 +864,43 @@ export interface GrantScope {
   db?: string | null;
   table?: string | null;
   grantOption: boolean;
+  /** Column-level targets when the privilege carried `(col, …)`. */
+  columns?: string[];
+  /** Routine grants: "FUNCTION" | "PROCEDURE" (name in `table`). */
+  objectType?: string | null;
 }
 
 /** Raw SHOW GRANTS statements plus their parsed scopes. */
 export interface GrantDetail {
   rawStatements: string[];
   scopes: GrantScope[];
+  /** `GRANT <role> TO <account>` lines + default-role flags (when present). */
+  roleGrants?: RoleGrant[];
+}
+
+/** One role assignment of an account (HeidiSQL's roles editor row). */
+export interface RoleGrant {
+  role: string;
+  adminOption: boolean;
+  /** Set on MySQL/MariaDB; the role is this account's default role. */
+  defaultRole?: boolean | null;
+}
+
+/** Backend event: the session's effective default database changed. */
+export interface CurrentDbEvent {
+  connId: number;
+  /** Database unqualified statements now resolve against; null = none. */
+  database: string | null;
+}
+
+export interface RoleGrantRequest {
+  role: string;
+  /** Host part of the granted ROLE (MySQL roles are accounts too). */
+  roleHost?: string | null;
+  user: string;
+  host?: string | null;
+  adminOption: boolean;
+  revoke: boolean;
 }
 
 /** One row of the process list. */
@@ -933,6 +984,19 @@ export interface ResourceLimits {
   maxUpdatesPerHour?: number | null;
 }
 
+/** MySQL `ALTER USER … REQUIRE` posture (HeidiSQL's SSL combo). */
+export type RequireSsl =
+  | "none"
+  | "ssl"
+  | "x509"
+  | {
+      specified: {
+        cipher?: string | null;
+        issuer?: string | null;
+        subject?: string | null;
+      };
+    };
+
 export interface CreateUserRequest {
   user: string;
   /** MySQL only ('%' default); ignored on PostgreSQL. */
@@ -945,6 +1009,7 @@ export interface AlterUserRequest {
   newPassword?: string | null;
   newName?: string | null;
   authPlugin?: string | null;
+  requireSsl?: RequireSsl | null;
   lock?: boolean | null;
   limits?: ResourceLimits;
 }
@@ -956,6 +1021,10 @@ export interface GrantRequest {
   /** null → global (*.*); table scope requires a database. */
   db?: string | null;
   table?: string | null;
+  /** Column-level grant (`SELECT (col)`); needs db + table. MySQL only. */
+  columns?: string[];
+  /** Routine grants: "FUNCTION" | "PROCEDURE" (name rides in `table`). */
+  objectType?: string | null;
   grantOption: boolean;
   revoke: boolean;
 }

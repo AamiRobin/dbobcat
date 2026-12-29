@@ -213,12 +213,10 @@ pub fn build_create_table(db: &str, req: &CreateTableRequest) -> Result<String> 
     );
     let fragments = options_fragments(&req.options);
     if !fragments.is_empty() {
-
         sql.push(' ');
         sql.push_str(&fragments.join(" "));
     }
     if let Some(partition) = &req.options.partition {
-
         sql.push(' ');
         sql.push_str(partition);
     }
@@ -313,9 +311,15 @@ pub fn build_alter_table(
         match current_by_name.get(&key).copied() {
             Some(idx) if !matched_current[idx] => {
                 matched_current[idx] = true;
-                col_ops.push(ColOp { current_idx: Some(idx), desired: des });
+                col_ops.push(ColOp {
+                    current_idx: Some(idx),
+                    desired: des,
+                });
             }
-            _ => col_ops.push(ColOp { current_idx: None, desired: des }),
+            _ => col_ops.push(ColOp {
+                current_idx: None,
+                desired: des,
+            }),
         }
     }
 
@@ -334,8 +338,14 @@ pub fn build_alter_table(
     let find_fk = |name: &str| current.foreign_keys.iter().find(|f| f.name == name);
 
     let pk_changed = {
-        let cur_pk = current.indexes.iter().find(|ix| ix.kind == IndexKind::Primary);
-        let des_pk = desired.indexes.iter().find(|ix| ix.kind == IndexKind::Primary);
+        let cur_pk = current
+            .indexes
+            .iter()
+            .find(|ix| ix.kind == IndexKind::Primary);
+        let des_pk = desired
+            .indexes
+            .iter()
+            .find(|ix| ix.kind == IndexKind::Primary);
         match (cur_pk, des_pk) {
             (None, None) => false,
             (Some(a), Some(b)) => !index_content_eq(a, b),
@@ -395,21 +405,14 @@ pub fn build_alter_table(
 
                 // Effective current previous sibling: walk backwards past
                 // columns that are being dropped.
-                let current_prev = cur
-                    .previous_position(current)
-                    .and_then(|pos| {
-                        current.columns[..pos]
-                            .iter()
-                            .rev()
-                            .find(|c| !dropped_set.contains(c.name.as_str()))
-                            .map(|c| c.name.clone())
-                    });
-                let suffix = position_suffix(
-                    desired_prev.clone(),
-                    current_prev,
-                    false,
-                    false,
-                );
+                let current_prev = cur.previous_position(current).and_then(|pos| {
+                    current.columns[..pos]
+                        .iter()
+                        .rev()
+                        .find(|c| !dropped_set.contains(c.name.as_str()))
+                        .map(|c| c.name.clone())
+                });
+                let suffix = position_suffix(desired_prev.clone(), current_prev, false, false);
 
                 if !content_changed && suffix.is_empty() {
                     continue;
@@ -430,13 +433,13 @@ pub fn build_alter_table(
                 col_clauses.push(format!("{core}{suffix}"));
             }
             None => {
-                let suffix = position_suffix(
-                    desired_prev.clone(),
-                    None,
-                    true,
-                    i == col_ops.len() - 1,
-                );
-                col_clauses.push(format!("ADD COLUMN {}{}", column_definition(op.desired), suffix));
+                let suffix =
+                    position_suffix(desired_prev.clone(), None, true, i == col_ops.len() - 1);
+                col_clauses.push(format!(
+                    "ADD COLUMN {}{}",
+                    column_definition(op.desired),
+                    suffix
+                ));
             }
         }
     }
@@ -498,7 +501,11 @@ pub fn build_alter_table(
 
     // -- statement 6: rename (always last) ----------------------------------------------------
     if renamed {
-        let target_db = if desired.db.is_empty() { db } else { &desired.db };
+        let target_db = if desired.db.is_empty() {
+            db
+        } else {
+            &desired.db
+        };
         plan.statements.push(format!(
             "ALTER TABLE {} RENAME TO {}",
             src,
@@ -725,7 +732,10 @@ mod tests {
             "{stmt}"
         );
         // The displaced neighbour moves down with an explicit AFTER.
-        assert!(stmt.contains("MODIFY `name` varchar(100) NOT NULL AFTER `age`"), "{stmt}");
+        assert!(
+            stmt.contains("MODIFY `name` varchar(100) NOT NULL AFTER `age`"),
+            "{stmt}"
+        );
     }
 
     #[test]
@@ -802,7 +812,10 @@ mod tests {
         let plan = build_alter_table("shop", "users", &ddl_from(BASE_SQL), &desired).unwrap();
         let joined = plan.statements.join("\n");
         // Same-name edits become MODIFY, not DROP+ADD.
-        assert!(joined.contains("MODIFY `email` varchar(320) NOT NULL"), "{joined}");
+        assert!(
+            joined.contains("MODIFY `email` varchar(320) NOT NULL"),
+            "{joined}"
+        );
         assert!(!joined.contains("DROP COLUMN"), "{joined}");
     }
 
@@ -816,11 +829,15 @@ mod tests {
             kind: IndexKind::Primary,
             columns: vec!["id".into(), "name".into()],
             comment: None,
+            size_bytes: None,
         });
         let plan = build_alter_table("shop", "users", &ddl_from(BASE_SQL), &desired).unwrap();
         let joined = plan.statements.join("\n");
         assert!(joined.contains("DROP PRIMARY KEY"), "{joined}");
-        assert!(joined.contains("ADD PRIMARY KEY (`id`, `name`)"), "{joined}");
+        assert!(
+            joined.contains("ADD PRIMARY KEY (`id`, `name`)"),
+            "{joined}"
+        );
         // Drops come before adds so PK replacement stays ordered.
         let drop_pos = joined.find("DROP PRIMARY KEY").unwrap();
         let add_pos = joined.find("ADD PRIMARY KEY").unwrap();
@@ -836,11 +853,15 @@ mod tests {
             kind: IndexKind::Unique,
             columns: vec!["email".into()],
             comment: None,
+            size_bytes: None,
         });
         let plan = build_alter_table("shop", "users", &ddl_from(BASE_SQL), &desired).unwrap();
         let joined = plan.statements.join("\n");
         assert!(joined.contains("DROP INDEX `idx_name`"), "{joined}");
-        assert!(joined.contains("ADD UNIQUE KEY `idx_email` (`email`)"), "{joined}");
+        assert!(
+            joined.contains("ADD UNIQUE KEY `idx_email` (`email`)"),
+            "{joined}"
+        );
     }
 
     #[test]
@@ -866,7 +887,10 @@ mod tests {
         });
         let plan = build_alter_table("shop", "orders", &ddl_from(base), &desired).unwrap();
         let joined = plan.statements.join("\n");
-        assert!(joined.contains("DROP FOREIGN KEY `fk_orders_user`"), "{joined}");
+        assert!(
+            joined.contains("DROP FOREIGN KEY `fk_orders_user`"),
+            "{joined}"
+        );
         assert!(joined.contains(
             "ADD CONSTRAINT `fk_orders_user` FOREIGN KEY (`user_id`) REFERENCES `shop`.`customers` (`cid`) ON DELETE SET NULL ON UPDATE CASCADE"
         ), "{joined}");
@@ -895,8 +919,12 @@ mod tests {
         let plan = build_alter_table("shop", "users", &ddl_from(BASE_SQL), &desired).unwrap();
         assert_eq!(plan.statements.len(), 1, "{:?}", plan.statements);
         let stmt = &plan.statements[0];
-        assert!(stmt.ends_with("ALTER TABLE `shop`.`users` ENGINE=MyISAM COMMENT='legacy' AUTO_INCREMENT=7") ||
-                stmt.contains("ENGINE=MyISAM COMMENT='legacy' AUTO_INCREMENT=7"), "{stmt}");
+        assert!(
+            stmt.ends_with(
+                "ALTER TABLE `shop`.`users` ENGINE=MyISAM COMMENT='legacy' AUTO_INCREMENT=7"
+            ) || stmt.contains("ENGINE=MyISAM COMMENT='legacy' AUTO_INCREMENT=7"),
+            "{stmt}"
+        );
         assert!(!stmt.contains("CHARSET"), "{stmt}");
     }
 
@@ -906,7 +934,10 @@ mod tests {
         desired.table = "members".into();
         let plan = build_alter_table("shop", "users", &ddl_from(BASE_SQL), &desired).unwrap();
         let last = plan.statements.last().unwrap();
-        assert_eq!(last, "ALTER TABLE `shop`.`users` RENAME TO `shop`.`members`");
+        assert_eq!(
+            last,
+            "ALTER TABLE `shop`.`users` RENAME TO `shop`.`members`"
+        );
         assert!(plan.warnings.iter().any(|w| w.contains("renamed")));
     }
 
@@ -961,6 +992,7 @@ mod tests {
                 kind: IndexKind::Primary,
                 columns: vec!["id".into()],
                 comment: None,
+                size_bytes: None,
             }],
             foreign_keys: vec![],
             options: TableOptions {
@@ -970,16 +1002,24 @@ mod tests {
                 comment: None,
                 auto_increment: None,
                 row_format: None,
-                extra: vec![ExtraTableOption { key: "PAGE_CHECKSUM".into(), value: "1".into() }],
+                extra: vec![ExtraTableOption {
+                    key: "PAGE_CHECKSUM".into(),
+                    value: "1".into(),
+                }],
                 partition: None,
             },
         };
         let sql = build_create_table("shop", &req).unwrap();
         assert!(sql.starts_with("CREATE TABLE `shop`.`items` ("), "{sql}");
         assert!(sql.contains("`id` int unsigned NOT NULL AUTO_INCREMENT"));
-        assert!(sql.contains("`label` varchar(40) NOT NULL DEFAULT 'new item' COMMENT 'it''s fine'"));
+        assert!(
+            sql.contains("`label` varchar(40) NOT NULL DEFAULT 'new item' COMMENT 'it''s fine'")
+        );
         assert!(sql.contains("PRIMARY KEY (`id`)"));
-        assert!(sql.ends_with("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 PAGE_CHECKSUM=1"), "{sql}");
+        assert!(
+            sql.ends_with("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 PAGE_CHECKSUM=1"),
+            "{sql}"
+        );
     }
 
     #[test]
@@ -1031,8 +1071,14 @@ mod tests {
         let stmt = &plan.statements[0];
         // Both movers need explicit positions: email now follows `id`, and
         // `name` slides below `email`.
-        assert!(stmt.contains("MODIFY `email` varchar(255) NULL DEFAULT NULL AFTER `id`"), "{stmt}");
-        assert!(stmt.contains("MODIFY `name` varchar(100) NOT NULL AFTER `email`"), "{stmt}");
+        assert!(
+            stmt.contains("MODIFY `email` varchar(255) NULL DEFAULT NULL AFTER `id`"),
+            "{stmt}"
+        );
+        assert!(
+            stmt.contains("MODIFY `name` varchar(100) NOT NULL AFTER `email`"),
+            "{stmt}"
+        );
         assert_eq!(plan.statements.len(), 1);
     }
 

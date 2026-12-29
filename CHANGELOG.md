@@ -3,6 +3,50 @@
 Notable changes to DBobcat. Formats follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Index sizes in the table designer** — HeidiSQL 12.21 parity: each
+  index card shows its on-disk size with a bar scaled to the table's
+  largest index. Sizes come from `mysql.innodb_index_stats` on
+  MySQL/MariaDB (errors ignored for restricted accounts, non-InnoDB
+  tables report none) and `pg_relation_size` on PostgreSQL; SQLite
+  reports none. Display-only — never sent back in ALTER payloads.
+- **User manager privilege matrix** — HeidiSQL's user manager: privileges
+  grouped into Read / Write / Administration categories, layered per scope
+  (global ⊇ database), staged per-object edits that Save diffs into
+  `GRANT`/`REVOKE` statements, duplicate user with grant replay, and a
+  Roles tab (assigned roles, with-admin-option, default role). Privileges
+  can target tables, views, routines and individual columns.
+- **REQUIRE SSL / X509 account clause** — the create/edit account form
+  offers Heidi's SSL posture combo (none / require SSL / X509 / specified
+  cipher+issuer+subject) and reads the current posture back from the
+  server; accounts with an empty or off-length password hash render red
+  in the list.
+- **Generate data** — the data grid's context menu fills a range of rows
+  with type-aware fake values (enums from the column definition, dates in
+  range, length-capped text, …), skipping `auto_increment` columns.
+- **One file per object in SQL dumps** — a directory export destination
+  writing `<dir>/<db>/<object>.sql`, each file carrying the dump preamble
+  so it imports standalone; routines, triggers and events are
+  kind-prefixed to avoid same-namespace collisions.
+- **Session color on the tab bar** — the connected session's color shows
+  as a chip on the tab strip and tints the active tab icon.
+- **Variable edit scope** — the server variables tab offers Heidi's
+  SESSION/GLOBAL scope radio for edits (`SET @@…`), with session scope
+  affecting only this app's connection.
+
+### Fixed
+
+- **"No database selected" in new query tabs** — selecting a database in
+  the object tree now switches the session's default database (MySQL
+  `USE`), so unqualified statements in every query tab — including ones
+  opened afterwards — run against it. The toolbar picker and the columns
+  helper drive the same session database instead of a per-tab completion
+  context, the active database is highlighted in the tree, and a silent
+  reconnect re-applies the selection.
+
 ## [0.1.9] — 2026-09-21
 
 Launch speed release — the window now appears in well under a second.

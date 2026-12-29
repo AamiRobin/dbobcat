@@ -164,7 +164,12 @@ fn emit_progress(
         *last_emit = Instant::now();
         let _ = app.emit(
             PROGRESS_EVENT,
-            ImportProgress { phase, imported, skipped, total_estimate },
+            ImportProgress {
+                phase,
+                imported,
+                skipped,
+                total_estimate,
+            },
         );
     }
 }
@@ -214,10 +219,7 @@ fn csv_reader<R: Read + Send>(
 // ---------------------------------------------------------------------------
 
 /// Sync core of the preview command (kept non-async for testability).
-fn compute_preview(
-    reader: Box<dyn Read + Send>,
-    options: &CsvParseOptions,
-) -> Result<CsvPreview> {
+fn compute_preview(reader: Box<dyn Read + Send>, options: &CsvParseOptions) -> Result<CsvPreview> {
     let mut records = csv_reader(reader, options).into_records();
 
     let mut skipped = 0u64;
@@ -467,7 +469,14 @@ pub async fn import_csv_run(
     }
     flush_batch!();
 
-    emit_progress(&app, "done", result.inserted, result.skipped, &mut last_emit, total_estimate);
+    emit_progress(
+        &app,
+        "done",
+        result.inserted,
+        result.skipped,
+        &mut last_emit,
+        total_estimate,
+    );
     result.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(result)
 }
@@ -494,7 +503,15 @@ async fn insert_with_policy(
     result: &mut ImportResult,
 ) -> Result<FlushOutcome> {
     match connections
-        .insert_rows(conn_id, db, table, columns.to_vec(), batch.clone(), ignore, upsert_columns.map(|u| u.to_vec()))
+        .insert_rows(
+            conn_id,
+            db,
+            table,
+            columns.to_vec(),
+            batch.clone(),
+            ignore,
+            upsert_columns.map(|u| u.to_vec()),
+        )
         .await
     {
         Ok(affected) => {
@@ -515,7 +532,15 @@ async fn insert_with_policy(
             ImportErrorMode::Through => {
                 for (offset, row) in batch.into_iter().enumerate() {
                     match connections
-                        .insert_rows(conn_id, db, table, columns.to_vec(), vec![row], ignore, upsert_columns.map(|u| u.to_vec()))
+                        .insert_rows(
+                            conn_id,
+                            db,
+                            table,
+                            columns.to_vec(),
+                            vec![row],
+                            ignore,
+                            upsert_columns.map(|u| u.to_vec()),
+                        )
                         .await
                     {
                         Ok(affected) => result.inserted += affected,
@@ -613,7 +638,9 @@ pub async fn import_sql_file(
     for chunk in statements.chunks(batch_size) {
         let script = chunk.join(";\n");
         executed += chunk.len() as u64;
-        let outcomes = connections.run_script(conn_id, script, stop_on_error).await?;
+        let outcomes = connections
+            .run_script(conn_id, script, stop_on_error)
+            .await?;
         for outcome in &outcomes {
             if let crate::connections::QueryOutcome::Error { message, .. } = outcome {
                 if errors.len() < MAX_REPORTED_ERRORS {
@@ -621,14 +648,23 @@ pub async fn import_sql_file(
                 }
             }
         }
-        let had_error = outcomes.iter().any(|o| matches!(o, crate::connections::QueryOutcome::Error { .. }));
+        let had_error = outcomes
+            .iter()
+            .any(|o| matches!(o, crate::connections::QueryOutcome::Error { .. }));
         emit_progress(&app, "sql", executed, 0, &mut last_emit, Some(total as u64));
         if had_error && stop_on_error {
             break;
         }
     }
 
-    emit_progress(&app, "done", executed, 0, &mut last_emit, Some(total as u64));
+    emit_progress(
+        &app,
+        "done",
+        executed,
+        0,
+        &mut last_emit,
+        Some(total as u64),
+    );
     Ok(SqlImportResult {
         statements: executed,
         errors,
@@ -660,7 +696,10 @@ mod tests {
 
     #[test]
     fn preview_generates_column_names_without_header() {
-        let opts = CsvParseOptions { has_header: false, ..Default::default() };
+        let opts = CsvParseOptions {
+            has_header: false,
+            ..Default::default()
+        };
         let p = preview("1,x\n2,y,z\n", opts);
         assert_eq!(p.columns, vec!["column_1", "column_2", "column_3"]);
         assert_eq!(p.total_lines_est, 2);
@@ -682,11 +721,17 @@ mod tests {
 
     #[test]
     fn preview_empty_fields_become_null_when_configured() {
-        let keep = CsvParseOptions { empty_is_null: false, ..Default::default() };
+        let keep = CsvParseOptions {
+            empty_is_null: false,
+            ..Default::default()
+        };
         let p = preview("a,b\n,\"\"\n", keep);
         assert_eq!(p.rows[0], vec![Some(String::new()), Some(String::new())]);
 
-        let nulls = CsvParseOptions { empty_is_null: true, ..Default::default() };
+        let nulls = CsvParseOptions {
+            empty_is_null: true,
+            ..Default::default()
+        };
         let p = preview("a,b\n,\"\"\n", nulls);
         assert_eq!(p.rows[0], vec![None, None]);
     }
@@ -702,7 +747,9 @@ mod tests {
             enc.finish().unwrap();
         }
         let p = compute_preview(
-            Box::new(flate2::read::GzDecoder::new(std::fs::File::open(&path).unwrap())),
+            Box::new(flate2::read::GzDecoder::new(
+                std::fs::File::open(&path).unwrap(),
+            )),
             &CsvParseOptions::default(),
         )
         .unwrap();
@@ -716,8 +763,14 @@ mod tests {
         let spec = NewTableSpec {
             name: "staging".into(),
             columns: vec![
-                ImportColumnSpec { name: "id".into(), data_type: "INT".into() },
-                ImportColumnSpec { name: "note`".into(), data_type: "text".into() },
+                ImportColumnSpec {
+                    name: "id".into(),
+                    data_type: "INT".into(),
+                },
+                ImportColumnSpec {
+                    name: "note`".into(),
+                    data_type: "text".into(),
+                },
             ],
         };
         let sql = build_create_table_sql("db", &spec).unwrap();
@@ -725,20 +778,33 @@ mod tests {
             sql,
             "CREATE TABLE IF NOT EXISTS `db`.`staging` (`id` INT NULL, `note``` TEXT NULL)"
         );
-        assert!(
-            build_create_table_sql(
-                "db",
-                &NewTableSpec { name: "t".into(), columns: vec![] },
-            )
-            .is_err()
-        );
+        assert!(build_create_table_sql(
+            "db",
+            &NewTableSpec {
+                name: "t".into(),
+                columns: vec![]
+            },
+        )
+        .is_err());
     }
 
     #[test]
     fn delimiter_directive_parsing_is_lenient_about_case() {
-        assert_eq!(crate::connections::script::delimiter_directive("DELIMITER ;;"), Some(";;".to_string()));
-        assert_eq!(crate::connections::script::delimiter_directive("delimiter $$"), Some("$$".to_string()));
-        assert_eq!(crate::connections::script::delimiter_directive("DELIMITER"), None);
-        assert_eq!(crate::connections::script::delimiter_directive("SELECT 1"), None);
+        assert_eq!(
+            crate::connections::script::delimiter_directive("DELIMITER ;;"),
+            Some(";;".to_string())
+        );
+        assert_eq!(
+            crate::connections::script::delimiter_directive("delimiter $$"),
+            Some("$$".to_string())
+        );
+        assert_eq!(
+            crate::connections::script::delimiter_directive("DELIMITER"),
+            None
+        );
+        assert_eq!(
+            crate::connections::script::delimiter_directive("SELECT 1"),
+            None
+        );
     }
 }

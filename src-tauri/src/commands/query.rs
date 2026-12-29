@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, State};
 
-use crate::connections::manager::ConnectionManager;
 use crate::connections::dialect::SqlDialect;
+use crate::connections::manager::ConnectionManager;
 use crate::connections::script::split_statements;
 use crate::connections::{QueryOutcome, RowValue};
 use crate::error::Result;
@@ -37,10 +37,7 @@ pub struct HistoryEntry {
 fn next_history_id(now: DateTime<Utc>) -> String {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!(
-        "h-{}-{seq}",
-        now.timestamp_nanos_opt().unwrap_or_default()
-    )
+    format!("h-{}-{seq}", now.timestamp_nanos_opt().unwrap_or_default())
 }
 
 /// Pure history merge used by `query_run_script` (unit-tested).
@@ -83,8 +80,9 @@ fn record_history(
 fn read_history(app: &AppHandle) -> Result<Vec<HistoryEntry>> {
     match settings::get_setting(app, HISTORY_KEY) {
         None => Ok(Vec::new()),
-        Some(value) => serde_json::from_value(value)
-            .map_err(|e| crate::error::AppError::Config(format!("stored history is malformed: {e}"))),
+        Some(value) => serde_json::from_value(value).map_err(|e| {
+            crate::error::AppError::Config(format!("stored history is malformed: {e}"))
+        }),
     }
 }
 
@@ -109,7 +107,12 @@ pub async fn query_run_script(
 
     // History recording is best-effort: a settings hiccup must never fail
     // a successfully executed script after the fact.
-    let history = record_history(read_history(&app)?, &sql, conn_name.as_deref().unwrap_or(""), Utc::now());
+    let history = record_history(
+        read_history(&app)?,
+        &sql,
+        conn_name.as_deref().unwrap_or(""),
+        Utc::now(),
+    );
     if let Err(err) = settings::set_setting(&app, HISTORY_KEY, serde_json::to_value(history)?) {
         eprintln!("query history could not be saved: {err}");
     }
@@ -247,7 +250,12 @@ pub async fn query_explain(
             None => {
                 slot.error = Some("statement was not executed".into());
             }
-            Some(QueryOutcome::ResultSet { columns, rows, elapsed_ms, .. }) => {
+            Some(QueryOutcome::ResultSet {
+                columns,
+                rows,
+                elapsed_ms,
+                ..
+            }) => {
                 slot.columns = Some(columns.into_iter().map(|c| c.name).collect());
                 slot.rows = rows;
                 slot.elapsed_ms = elapsed_ms;
@@ -284,7 +292,10 @@ mod tests {
 
     #[test]
     fn prepends_and_caps() {
-        let existing = vec![entry("SELECT 1", "local", 100), entry("SELECT 2", "local", 50)];
+        let existing = vec![
+            entry("SELECT 1", "local", 100),
+            entry("SELECT 2", "local", 50),
+        ];
         let out = record_history(existing, "SELECT 3", "local", at(150));
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].sql, "SELECT 3");
@@ -294,7 +305,10 @@ mod tests {
 
     #[test]
     fn consecutive_duplicates_refresh_instead_of_piling_up() {
-        let existing = vec![entry("SELECT 1", "local", 100), entry("SELECT 2", "local", 50)];
+        let existing = vec![
+            entry("SELECT 1", "local", 100),
+            entry("SELECT 2", "local", 50),
+        ];
         let out = record_history(existing.clone(), "SELECT 1", "local", at(175));
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].executed_at, at(175));
@@ -375,6 +389,9 @@ mod tests {
 
         let (sql, note) = wrap_explain(SqlDialect::Sqlite, "SELECT 1", true);
         assert_eq!(sql, "EXPLAIN QUERY PLAN SELECT 1");
-        assert_eq!(note.as_deref(), Some("SQLite has no EXPLAIN ANALYZE — showing the query plan"));
+        assert_eq!(
+            note.as_deref(),
+            Some("SQLite has no EXPLAIN ANALYZE — showing the query plan")
+        );
     }
 }

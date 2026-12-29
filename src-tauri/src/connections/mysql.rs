@@ -16,7 +16,6 @@ use mysql_async::{
 
 use crate::connections::dialect::SqlDialect;
 use crate::connections::script::split_statements;
-use crate::connections::server_admin;
 use crate::connections::sql::{
     build_change_sql, build_distinct_values_sql, build_order_by_clause, build_page_sql,
     build_where_clause, build_where_clause_and, qualify_table, validate_column,
@@ -26,11 +25,12 @@ use crate::connections::{
     quote_qualified, AlterUserRequest, ApplyChangesRequest, ApplyChangesResult, ColumnMeta,
     CreateUserRequest, DatabaseInfo, DistinctValue, EventMeta, ExecResult, FilterSpec,
     ForeignKeyMeta, GrantDetail, GrantRequest, ProcessInfo, QueryOutcome, QueryPageRequest,
-    QueryPageResult, ResolvedConnectionConfig, ResultColumnMeta, RowError, RowValue, RowsChunk,
-    RoutineKind, RoutineMeta, SchemaCache, ServerInfo, ServerVariable, ShowCreateKind,
+    QueryPageResult, ResolvedConnectionConfig, ResultColumnMeta, RoutineKind, RoutineMeta,
+    RowError, RowValue, RowsChunk, SchemaCache, ServerInfo, ServerVariable, ShowCreateKind,
     ShowCreateResult, SslMode, StatusVariable, TableDdl, TableKind, TableMeta, TableSchemaData,
     TriggerMeta, UserMeta,
 };
+use crate::connections::{server_admin, RequireSsl, RoleGrantRequest};
 use crate::error::{AppError, Result};
 
 /// Hard ceiling on the TCP+TLS+auth handshake so unreachable hosts fail
@@ -318,23 +318,96 @@ impl MysqlConnection {
 
     /// Rich `mysql.user` read (MySQL 5.7+ / MariaDB 10.2+ shape).
     async fn list_users_rich(&mut self) -> Result<Vec<UserMeta>> {
+        // HeidiSQL-style column peek (usermanager.pas FormCreate): server
+        // flavors disagree on which columns `mysql.user` carries (the hash
+        // lives in `password` pre-5.7 / `authentication_string` after; SSL
+        // columns are optional). Building the select list from what actually
+        // exists keeps one missing optional column from dropping the whole
+        // read to the two-column fallback.
+        let cols: std::collections::HashSet<String> = run_query(
+            self.conn()?,
+            "SHOW COLUMNS FROM mysql.user",
+            Params::Positional(Vec::new()),
+        )
+        .await?
+        .iter()
+        .map(|row| col_string(row, 0))
+        .collect::<Result<_>>()?;
+        let has = |name: &str| cols.contains(name);
+
+        let hash_len_expr = match (has("password"), has("authentication_string")) {
+            (true, true) => "GREATEST(LENGTH(password), LENGTH(authentication_string))",
+            (true, false) => "LENGTH(password)",
+            (false, true) => "LENGTH(authentication_string)",
+            (false, false) => "NULL",
+        };
+
+        let mut exprs: Vec<String> = vec!["User".into(), "Host".into()];
+        let mut i_is_role = None;
+        // The peek tests the bare column name — expressions like
+        // CAST(ssl_cipher AS CHAR) never appear in SHOW COLUMNS and would
+        // silently drop the column from the read (see USER_COLUMN_EXPRS).
+        let mut slots: [Option<usize>; USER_COLUMN_EXPRS.len()] = std::array::from_fn(|_| None);
+        for (idx, (column, expr)) in USER_COLUMN_EXPRS.iter().enumerate() {
+            if has(column) {
+                slots[idx] = Some(exprs.len());
+                exprs.push((*expr).to_string());
+            }
+        }
+        let [i_plugin, i_changed, i_locked, i_max_conn, i_ssl_type, i_cipher, i_issuer, i_subject] =
+            slots;
+        // MariaDB marks roles with is_role; MySQL 8 has no such column and
+        // the flag stays unset (every account doubles as a role candidate).
+        if has("is_role") {
+            i_is_role = Some(exprs.len());
+            exprs.push("is_role".into());
+        }
+        let i_pwd_len = exprs.len();
+        exprs.push(format!("{hash_len_expr} AS pwd_len"));
+
         let rows = run_query(
             self.conn()?,
-            "SELECT User, Host, plugin, CAST(password_last_changed AS CHAR), \
-                    account_locked, max_connections \
-             FROM mysql.user ORDER BY User, Host",
+            &format!(
+                "SELECT {} FROM mysql.user ORDER BY User, Host",
+                exprs.join(", ")
+            ),
             Params::Positional(Vec::new()),
         )
         .await?;
         rows.iter()
             .map(|row| {
+                // Per-column degradation: an undecodable optional column must
+                // not fail the whole user list.
+                let text = |i: Option<usize>| {
+                    i.and_then(|i| col_opt_string(row, i).ok())
+                        .flatten()
+                        .filter(|s| !s.is_empty())
+                };
                 Ok(UserMeta {
                     user: col_string(row, 0)?,
                     host: Some(col_string(row, 1)?),
-                    auth_plugin: col_opt_string(row, 2)?.filter(|p| !p.is_empty()),
-                    password_last_changed: col_opt_string(row, 3)?.filter(|c| !c.is_empty()),
-                    locked: col_opt_string(row, 4)?.as_deref() == Some("Y"),
-                    max_connections: col_opt_u64(row, 5)?.map(|v| v.min(i64::MAX as u64) as i64),
+                    auth_plugin: text(i_plugin),
+                    password_last_changed: text(i_changed),
+                    locked: i_locked
+                        .map(|i| col_opt_string(row, i).ok().flatten().as_deref() == Some("Y"))
+                        .unwrap_or(false),
+                    max_connections: i_max_conn
+                        .and_then(|i| col_opt_u64(row, i).ok().flatten())
+                        .map(|v| v.min(i64::MAX as u64) as i64),
+                    // ssl_type stays Some("") when the column exists but the
+                    // account has no requirement — the Settings tab needs to
+                    // tell "known: none" apart from "column unreadable".
+                    ssl_type: i_ssl_type
+                        .and_then(|i| col_opt_string(row, i).ok())
+                        .flatten(),
+                    ssl_cipher: text(i_cipher),
+                    x509_issuer: text(i_issuer),
+                    x509_subject: text(i_subject),
+                    password_hash_len: col_opt_u64(row, i_pwd_len).ok().flatten(),
+                    is_role: i_is_role
+                        .and_then(|i| col_opt_string(row, i).ok())
+                        .flatten()
+                        .map(|v| v.eq_ignore_ascii_case("Y")),
                 })
             })
             .collect()
@@ -370,7 +443,9 @@ impl MysqlConnection {
         )
         .await
         .ok()?;
-        rows.first().and_then(|row| col_opt_u64(row, 0).ok()).flatten()
+        rows.first()
+            .and_then(|row| col_opt_u64(row, 0).ok())
+            .flatten()
     }
 }
 
@@ -379,9 +454,11 @@ impl MysqlConnection {
 fn wants_tls(config: &ResolvedConnectionConfig) -> bool {
     match config.ssl_mode {
         SslMode::Required => true,
-        SslMode::Preferred => {
-            config.ssl_files.as_ref().map(|f| !f.is_empty()).unwrap_or(false)
-        }
+        SslMode::Preferred => config
+            .ssl_files
+            .as_ref()
+            .map(|f| !f.is_empty())
+            .unwrap_or(false),
         SslMode::Disabled => false,
     }
 }
@@ -403,6 +480,31 @@ fn build_ssl_opts(config: &ResolvedConnectionConfig) -> SslOpts {
         }
     }
     ssl
+}
+
+/// (mysql.user column, select expression) pairs for the rich user read.
+/// The peek checks the bare column name against SHOW COLUMNS; the expression
+/// is what the SELECT actually references (binary BLOB columns are
+/// CAST-wrapped because their raw bytes are unreadable text).
+const USER_COLUMN_EXPRS: &[(&str, &str)] = &[
+    ("plugin", "plugin"),
+    ("password_last_changed", "CAST(password_last_changed AS CHAR)"),
+    ("account_locked", "account_locked"),
+    ("max_connections", "max_connections"),
+    ("ssl_type", "ssl_type"),
+    ("ssl_cipher", "CAST(ssl_cipher AS CHAR)"),
+    ("x509_issuer", "CAST(x509_issuer AS CHAR)"),
+    ("x509_subject", "CAST(x509_subject AS CHAR)"),
+];
+
+/// `USE` statement for one schema name; the identifier is quoted so no
+/// free-text can break out (same discipline as every other SQL builder).
+fn use_database_sql(database: &str) -> Result<String> {
+    let name = database.trim();
+    if name.is_empty() {
+        return Err(AppError::Config("database name is empty".into()));
+    }
+    Ok(format!("USE {}", SqlDialect::Mysql.quote_ident(name)))
 }
 
 struct OpenedConnection {
@@ -479,7 +581,9 @@ async fn fetch_server_info(conn: &mut Conn) -> Result<ServerInfo> {
         .ok()
         .flatten()
         .unwrap_or_default();
-    let backslash_escapes = !sql_mode.to_ascii_uppercase().contains("NO_BACKSLASH_ESCAPES");
+    let backslash_escapes = !sql_mode
+        .to_ascii_uppercase()
+        .contains("NO_BACKSLASH_ESCAPES");
 
     Ok(ServerInfo {
         product,
@@ -495,10 +599,7 @@ async fn fetch_server_info(conn: &mut Conn) -> Result<ServerInfo> {
 
 /// Run a fixed (no user input) SQL statement and take the first cell of the
 /// first row, if any.
-async fn query_single_scalar(
-    conn: &mut Conn,
-    sql: &str,
-) -> Result<Option<String>> {
+async fn query_single_scalar(conn: &mut Conn, sql: &str) -> Result<Option<String>> {
     let rows = run_query(conn, sql, Params::Positional(Vec::new())).await?;
     match rows.first() {
         Some(row) => col_opt_string(row, 0),
@@ -613,7 +714,11 @@ fn to_row_value(col: &Column, value: Value) -> RowValue {
         Value::Time(neg, days, h, m, s, us) => {
             let sign = if neg { "-" } else { "" };
             let base = format!("{sign}{days}d {h:02}:{m:02}:{s:02}");
-            RowValue::Time(if us > 0 { format!("{base}.{us:06}") } else { base })
+            RowValue::Time(if us > 0 {
+                format!("{base}.{us:06}")
+            } else {
+                base
+            })
         }
     }
 }
@@ -650,8 +755,8 @@ const MAX_SCRIPT_RESULT_ROWS: usize = 100_000;
 /// listed is treated as single-byte.
 fn charset_max_len(character_set: u16) -> u32 {
     match character_set {
-        33 => 3,                      // utf8mb3 / utf8_general_ci
-        45 | 46 | 224 | 255 => 4,     // utf8mb4 family
+        33 => 3,                  // utf8mb3 / utf8_general_ci
+        45 | 46 | 224 | 255 => 4, // utf8mb4 family
         _ => 1,
     }
 }
@@ -741,7 +846,9 @@ fn sql_snippet(sql: &str) -> String {
 }
 
 /// Server info string ("Rows matched: ... Changed: ...") when present.
-fn server_info_text(result: &mysql_async::QueryResult<'_, '_, mysql_async::TextProtocol>) -> Option<String> {
+fn server_info_text(
+    result: &mysql_async::QueryResult<'_, '_, mysql_async::TextProtocol>,
+) -> Option<String> {
     let info = result.info();
     (!info.trim().is_empty()).then(|| info.into_owned())
 }
@@ -766,8 +873,11 @@ async fn stream_open_result(
 ) -> Result<u64> {
     use crate::connections::traits::send_chunk;
 
-    let columns_meta: Vec<ResultColumnMeta> =
-        result.columns_ref().iter().map(result_column_meta).collect();
+    let columns_meta: Vec<ResultColumnMeta> = result
+        .columns_ref()
+        .iter()
+        .map(result_column_meta)
+        .collect();
     let cap = chunk_size.clamp(1, MAX_STREAM_CHUNK);
     let mut total = 0u64;
     let mut buffer: Vec<Vec<RowValue>> = Vec::with_capacity(cap);
@@ -883,8 +993,12 @@ impl DbConnection for MysqlConnection {
         // Schema first: every identifier in the SQL below is validated
         // against this description before being quoted into text.
         let columns = self.describe_table(&req.db, &req.table).await?;
-        let where_clause =
-            build_where_clause_and(SqlDialect::Mysql, &columns, &req.filters, req.search.as_deref())?;
+        let where_clause = build_where_clause_and(
+            SqlDialect::Mysql,
+            &columns,
+            &req.filters,
+            req.search.as_deref(),
+        )?;
         let order_clause = build_order_by_clause(SqlDialect::Mysql, &columns, &req.order_by)?;
         let table_q = qualify_table(&req.db, &req.table);
 
@@ -901,13 +1015,17 @@ impl DbConnection for MysqlConnection {
             page_size.saturating_add(1),
             req.offset,
         );
-        let mut rows = run_query(self.conn()?, &sql, Params::Positional(where_clause.params)).await?;
+        let mut rows =
+            run_query(self.conn()?, &sql, Params::Positional(where_clause.params)).await?;
         let has_more = rows.len() > page_size as usize;
         if has_more {
             rows.truncate(page_size as usize);
         }
 
-        let rows_out = rows.into_iter().map(convert_row).collect::<Result<Vec<_>>>()?;
+        let rows_out = rows
+            .into_iter()
+            .map(convert_row)
+            .collect::<Result<Vec<_>>>()?;
 
         Ok(QueryPageResult {
             columns,
@@ -943,14 +1061,19 @@ impl DbConnection for MysqlConnection {
         for (index, change) in req.changes.iter().enumerate() {
             match build_change_sql(SqlDialect::Mysql, &table_q, &columns, change) {
                 Ok(stmt) => built.push((index, stmt)),
-                Err(err) => errors.push(RowError { index, message: err.to_string() }),
+                Err(err) => errors.push(RowError {
+                    index,
+                    message: err.to_string(),
+                }),
             }
         }
         let failed_in_build = errors.len();
 
         let transactional = !join_tx
             && match self.table_engine(&req.db, &req.table).await? {
-                Some(engine) => TRANSACTIONAL_ENGINES.contains(&engine.to_ascii_uppercase().as_str()),
+                Some(engine) => {
+                    TRANSACTIONAL_ENGINES.contains(&engine.to_ascii_uppercase().as_str())
+                }
                 None => false, // views etc. — no engine row to consult
             };
 
@@ -968,7 +1091,10 @@ impl DbConnection for MysqlConnection {
                     Ok(()) => applied += 1,
                     Err(err) => {
                         failed += 1;
-                        errors.push(RowError { index: *index, message: err.to_string() });
+                        errors.push(RowError {
+                            index: *index,
+                            message: err.to_string(),
+                        });
                     }
                 }
             }
@@ -977,11 +1103,17 @@ impl DbConnection for MysqlConnection {
             // own statement and are collected like any other row error.
             let mut tx = self.conn()?.start_transaction(TxOpts::default()).await?;
             for (index, stmt) in &built {
-                match tx.exec_drop(stmt.sql.as_str(), Params::Positional(stmt.params.clone())).await {
+                match tx
+                    .exec_drop(stmt.sql.as_str(), Params::Positional(stmt.params.clone()))
+                    .await
+                {
                     Ok(()) => applied += 1,
                     Err(err) => {
                         failed += 1;
-                        errors.push(RowError { index: *index, message: err.to_string() });
+                        errors.push(RowError {
+                            index: *index,
+                            message: err.to_string(),
+                        });
                     }
                 }
             }
@@ -996,7 +1128,10 @@ impl DbConnection for MysqlConnection {
                     Ok(()) => applied += 1,
                     Err(err) => {
                         failed += 1;
-                        errors.push(RowError { index: *index, message: err.to_string() });
+                        errors.push(RowError {
+                            index: *index,
+                            message: err.to_string(),
+                        });
                     }
                 }
             }
@@ -1023,12 +1158,7 @@ impl DbConnection for MysqlConnection {
             qualify_table(database, table),
             where_clause.sql
         );
-        let rows = run_query(
-            self.conn()?,
-            &sql,
-            Params::Positional(where_clause.params),
-        )
-        .await?;
+        let rows = run_query(self.conn()?, &sql, Params::Positional(where_clause.params)).await?;
         let Some(row) = rows.into_iter().next() else {
             return Ok(None);
         };
@@ -1086,12 +1216,22 @@ impl DbConnection for MysqlConnection {
         self.execute_single(sql).await
     }
 
+    async fn use_database(&mut self, database: &str) -> Result<()> {
+        // `USE` carries no result set and rides the same live connection
+        // every other driver call uses, so the new default applies to the
+        // scripts this session runs afterwards.
+        let sql = use_database_sql(database)?;
+        self.conn()?.query_drop(sql).await?;
+        Ok(())
+    }
+
     async fn run_script(&mut self, sql: &str, stop_on_error: bool) -> Result<Vec<QueryOutcome>> {
         // Same DDL rationale as `execute`.
         self.schema.clear();
         let mut outcomes: Vec<QueryOutcome> = Vec::new();
 
-        for stmt in split_statements(sql) {            let started = std::time::Instant::now();
+        for stmt in split_statements(sql) {
+            let started = std::time::Instant::now();
             let snippet = sql_snippet(&stmt);
 
             match self.conn()?.query_iter(stmt.as_str()).await {
@@ -1111,8 +1251,11 @@ impl DbConnection for MysqlConnection {
                     // advances past a result-set boundary.
                     let mut failed: Option<String> = None;
                     while failed.is_none() && !result.is_empty() {
-                        let columns: Vec<ResultColumnMeta> =
-                            result.columns_ref().iter().map(result_column_meta).collect();
+                        let columns: Vec<ResultColumnMeta> = result
+                            .columns_ref()
+                            .iter()
+                            .map(result_column_meta)
+                            .collect();
 
                         if columns.is_empty() {
                             // OK-packet-only set (DDL/DML/...).
@@ -1193,13 +1336,45 @@ impl DbConnection for MysqlConnection {
 
     async fn get_table_ddl(&mut self, database: &str, table: &str) -> Result<TableDdl> {
         let qualified = quote_qualified(&[database, table]);
-        let create_sql = self.show_create(&format!("SHOW CREATE TABLE {qualified}"), 1).await?;
+        let create_sql = self
+            .show_create(&format!("SHOW CREATE TABLE {qualified}"), 1)
+            .await?;
         let parsed = crate::connections::ddl_parse::parse_create_table(&create_sql)?;
+
+        // Per-index sizes (HeidiSQL 12.21): one query over InnoDB's index
+        // stats — Heidi's own source, `stat_value * @@innodb_page_size`.
+        // Restricted accounts (no mysql.* access) and non-InnoDB tables have
+        // no rows; Heidi ignores this query's errors the same way.
+        let mut sizes: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+        if let Ok(conn) = self.conn() {
+            if let Ok(rows) = run_query(
+                conn,
+                "SELECT index_name, stat_value * @@innodb_page_size \
+                 FROM mysql.innodb_index_stats \
+                 WHERE database_name = ? AND table_name = ? AND stat_name = 'size'",
+                Params::Positional(vec![database.into(), table.into()]),
+            )
+            .await
+            {
+                for row in &rows {
+                    if let (Ok(name), Ok(Some(bytes))) = (col_string(row, 0), col_opt_u64(row, 1)) {
+                        sizes.insert(name, bytes);
+                    }
+                }
+            }
+        }
+        let mut indexes = parsed.indexes;
+        for ix in indexes.iter_mut() {
+            if let Some(bytes) = sizes.get(&ix.name) {
+                ix.size_bytes = Some(*bytes);
+            }
+        }
+
         Ok(TableDdl {
             db: database.to_string(),
             table: parsed.table,
             columns: parsed.columns,
-            indexes: parsed.indexes,
+            indexes,
             foreign_keys: parsed.foreign_keys,
             options: parsed.options,
             checks: parsed.checks,
@@ -1227,11 +1402,7 @@ impl DbConnection for MysqlConnection {
                AND kcu.REFERENCED_TABLE_SCHEMA = ? \
                AND kcu.REFERENCED_TABLE_NAME = ? \
              ORDER BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION",
-            Params::Positional(vec![
-                database.into(),
-                database.into(),
-                table.into(),
-            ]),
+            Params::Positional(vec![database.into(), database.into(), table.into()]),
         )
         .await?;
 
@@ -1266,15 +1437,18 @@ impl DbConnection for MysqlConnection {
         let mut by_table: std::collections::BTreeMap<String, Vec<ColumnMeta>> =
             std::collections::BTreeMap::new();
         for row in &rows {
-            by_table.entry(col_string(row, 0)?).or_default().push(ColumnMeta {
-                name: col_string(row, 1)?,
-                data_type: col_string(row, 2)?,
-                nullable: col_string(row, 3)?.eq_ignore_ascii_case("YES"),
-                key: col_opt_string(row, 4)?.filter(|k| !k.is_empty()),
-                default_value: col_opt_string(row, 5)?,
-                extra: col_opt_string(row, 6)?.filter(|e| !e.is_empty()),
-                comment: col_opt_string(row, 7)?.filter(|c| !c.is_empty()),
-            });
+            by_table
+                .entry(col_string(row, 0)?)
+                .or_default()
+                .push(ColumnMeta {
+                    name: col_string(row, 1)?,
+                    data_type: col_string(row, 2)?,
+                    nullable: col_string(row, 3)?.eq_ignore_ascii_case("YES"),
+                    key: col_opt_string(row, 4)?.filter(|k| !k.is_empty()),
+                    default_value: col_opt_string(row, 5)?,
+                    extra: col_opt_string(row, 6)?.filter(|e| !e.is_empty()),
+                    comment: col_opt_string(row, 7)?.filter(|c| !c.is_empty()),
+                });
         }
         Ok(by_table
             .into_iter()
@@ -1342,17 +1516,19 @@ impl DbConnection for MysqlConnection {
         .await?;
         for row in &param_rows {
             let name = col_string(row, 0)?;
-            let pos: u64 = row.get_opt::<Option<u64>, usize>(1)
+            let pos: u64 = row
+                .get_opt::<Option<u64>, usize>(1)
                 .ok_or_else(|| missing_column(1))?
                 .map_err(|e| AppError::Db(format!("column 1: {e}")))?
                 .unwrap_or_default();
             let mode = col_opt_string(row, 2)?.unwrap_or_default();
             let pname = col_opt_string(row, 3)?.unwrap_or_default();
             let dtd = col_opt_string(row, 4)?.unwrap_or_default();
-            params_by_name
-                .entry(name)
-                .or_default()
-                .push((pos.to_string(), mode, format!("{pname} {dtd}").trim().to_string()));
+            params_by_name.entry(name).or_default().push((
+                pos.to_string(),
+                mode,
+                format!("{pname} {dtd}").trim().to_string(),
+            ));
         }
 
         rows.iter()
@@ -1387,8 +1563,7 @@ impl DbConnection for MysqlConnection {
                         returns.get_or_insert_with(|| dtd.clone());
                     }
                 }
-                let params = (!parts.is_empty())
-                    .then(|| format!("({})", parts.join(", ")));
+                let params = (!parts.is_empty()).then(|| format!("({})", parts.join(", ")));
 
                 Ok(RoutineMeta {
                     name,
@@ -1581,14 +1756,16 @@ impl DbConnection for MysqlConnection {
             ignore,
             upsert_columns,
         );
-        let mut params =
-            Vec::with_capacity(rows.len() * columns.len());
+        let mut params = Vec::with_capacity(rows.len() * columns.len());
         for row in rows {
             for value in row {
                 params.push(crate::connections::sql::bind_value(value));
             }
         }
-        let mut result = self.conn()?.exec_iter(&sql, Params::Positional(params)).await?;
+        let mut result = self
+            .conn()?
+            .exec_iter(&sql, Params::Positional(params))
+            .await?;
         // INSERTs return no result set; drain defensively so the
         // connection stays reusable either way.
         if !result.columns_ref().is_empty() {
@@ -1628,9 +1805,30 @@ impl DbConnection for MysqlConnection {
             .map(|row| col_string(row, 0))
             .collect::<Result<Vec<_>>>()?;
         let scopes = server_admin::parse_grant_statements(&raw_statements);
+        let mut role_grants = server_admin::parse_role_grants(&raw_statements);
+        // Default roles live in a catalog probe; older servers lack the
+        // table entirely and the flags stay unset.
+        if !role_grants.is_empty() {
+            if let Ok(default_rows) = run_query(
+                self.conn()?,
+                "SELECT DEFAULT_ROLE FROM mysql.default_roles WHERE USER = ? AND HOST = ?",
+                Params::Positional(vec![user.into(), host.unwrap_or("%").into()]),
+            )
+            .await
+            {
+                let defaults: Vec<String> = default_rows
+                    .iter()
+                    .filter_map(|row| col_opt_string(row, 0).ok().flatten())
+                    .collect();
+                for rg in &mut role_grants {
+                    rg.default_role = Some(defaults.iter().any(|d| d == &rg.role));
+                }
+            }
+        }
         Ok(GrantDetail {
             raw_statements,
             scopes,
+            role_grants,
         })
     }
 
@@ -1698,6 +1896,17 @@ impl DbConnection for MysqlConnection {
             touched = true;
         }
 
+        if let Some(tls) = &req.require_ssl {
+            // Clause order follows the MySQL grammar: auth, REQUIRE, WITH,
+            // ACCOUNT. HeidiSQL instead runs a second ALTER per option; one
+            // statement is equivalent and atomic.
+            alter.push_str(&format!(
+                " REQUIRE {}",
+                require_clause_sql(tls, backslash_escapes)
+            ));
+            touched = true;
+        }
+
         if !req.limits.is_empty() {
             let limits = &req.limits;
             alter.push_str(" WITH");
@@ -1718,7 +1927,11 @@ impl DbConnection for MysqlConnection {
         }
 
         if let Some(lock) = req.lock {
-            alter.push_str(if lock { " ACCOUNT LOCK" } else { " ACCOUNT UNLOCK" });
+            alter.push_str(if lock {
+                " ACCOUNT LOCK"
+            } else {
+                " ACCOUNT UNLOCK"
+            });
             touched = true;
         }
 
@@ -1729,6 +1942,63 @@ impl DbConnection for MysqlConnection {
             self.execute_single(&stmt).await.map(|_| ())?;
         }
         Ok(())
+    }
+
+    async fn grant_role(&mut self, req: &RoleGrantRequest) -> Result<()> {
+        validate_account_name(&req.user)?;
+        validate_account_name(&req.role)?;
+        let backslash_escapes = self.server_info.backslash_escapes;
+        let account = account_literal(&req.user, req.host.as_deref(), backslash_escapes);
+        let role = match req.role_host.as_deref() {
+            // Roles are accounts: an explicit host must ride along or the
+            // grant lands on `role`@`%` instead of the intended account.
+            Some(h) => format!(
+                "{}@{}",
+                SqlDialect::Mysql.quote_ident(&req.role),
+                SqlDialect::Mysql.quote_ident(h)
+            ),
+            None => SqlDialect::Mysql.quote_ident(&req.role),
+        };
+        let sql = if req.revoke {
+            format!("REVOKE {role} FROM {account}")
+        } else {
+            let admin = if req.admin_option {
+                " WITH ADMIN OPTION"
+            } else {
+                ""
+            };
+            format!("GRANT {role} TO {account}{admin}")
+        };
+        self.execute_single(&sql).await.map(|_| ())
+    }
+
+    async fn set_default_role(
+        &mut self,
+        user: &str,
+        host: Option<&str>,
+        role: Option<&str>,
+    ) -> Result<()> {
+        validate_account_name(user)?;
+        if let Some(r) = role {
+            validate_account_name(r)?;
+        }
+        let backslash_escapes = self.server_info.backslash_escapes;
+        let account = account_literal(user, host, backslash_escapes);
+        // MariaDB spells the target with FOR; MySQL 8 wants TO.
+        let connector = if self.server_info.product.eq_ignore_ascii_case("MariaDB") {
+            "FOR"
+        } else {
+            "TO"
+        };
+        let role_sql = match role {
+            Some(r) => SqlDialect::Mysql.quote_ident(r),
+            None => "NONE".to_string(),
+        };
+        self.execute_single(&format!(
+            "SET DEFAULT ROLE {role_sql} {connector} {account}"
+        ))
+        .await
+        .map(|_| ())
     }
 
     async fn drop_user(&mut self, user: &str, host: Option<&str>) -> Result<()> {
@@ -1742,14 +2012,39 @@ impl DbConnection for MysqlConnection {
     async fn grant_revoke(&mut self, req: &GrantRequest) -> Result<()> {
         validate_account_name(&req.user)?;
         let scope = server_admin::grant_scope_sql(SqlDialect::Mysql, req)?;
-        let privs = server_admin::normalized_privileges(&req.privileges).join(", ");
+        let normalized = server_admin::normalized_privileges(&req.privileges);
+        // Column-level grant: each privilege gets the parenthesised column
+        // list (`SELECT (`id`, `name`)`) — HeidiSQL's column objects.
+        let privs = if req.columns.is_empty() {
+            normalized.join(", ")
+        } else {
+            let cols = req
+                .columns
+                .iter()
+                .map(|c| SqlDialect::Mysql.quote_ident(c))
+                .collect::<Vec<_>>()
+                .join(", ");
+            normalized
+                .iter()
+                .map(|p| format!("{p} ({cols})"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         let backslash_escapes = self.server_info.backslash_escapes;
         let account = account_literal(&req.user, req.host.as_deref(), backslash_escapes);
         let sql = if req.revoke {
-            let grant_option_for = if req.grant_option { "GRANT OPTION FOR " } else { "" };
+            let grant_option_for = if req.grant_option {
+                "GRANT OPTION FOR "
+            } else {
+                ""
+            };
             format!("REVOKE {grant_option_for}{privs} ON {scope} FROM {account}")
         } else {
-            let with = if req.grant_option { " WITH GRANT OPTION" } else { "" };
+            let with = if req.grant_option {
+                " WITH GRANT OPTION"
+            } else {
+                ""
+            };
             format!("GRANT {privs} ON {scope} TO {account}{with}")
         };
         self.execute_single(&sql).await.map(|_| ())
@@ -1768,13 +2063,15 @@ impl DbConnection for MysqlConnection {
         .await
         {
             Ok(rows) => rows,
-            Err(_) => run_query(
-                self.conn()?,
-                "SELECT Id, User, Host, db, Command, Time, State, Info \
+            Err(_) => {
+                run_query(
+                    self.conn()?,
+                    "SELECT Id, User, Host, db, Command, Time, State, Info \
                  FROM information_schema.PROCESSLIST",
-                Params::Positional(Vec::new()),
-            )
-            .await?,
+                    Params::Positional(Vec::new()),
+                )
+                .await?
+            }
         };
 
         rows.iter()
@@ -1873,6 +2170,39 @@ fn plugin_ident(plugin: &str) -> Result<String> {
     }
 }
 
+/// The `REQUIRE` clause body (without the keyword) for one TLS posture —
+/// HeidiSQL's SSL combo (usermanager.pas `btnSaveClick`). Empty CIPHER/
+/// ISSUER/SUBJECT parts are dropped; a fully empty `Specified` downgrades to
+/// `SSL` so the account still ends up requiring TLS rather than matching
+/// empty certificate patterns.
+fn require_clause_sql(tls: &RequireSsl, backslash_escapes: bool) -> String {
+    match tls {
+        RequireSsl::None => "NONE".to_string(),
+        RequireSsl::Ssl => "SSL".to_string(),
+        RequireSsl::X509 => "X509".to_string(),
+        RequireSsl::Specified {
+            cipher,
+            issuer,
+            subject,
+        } => {
+            let mut parts: Vec<String> = Vec::new();
+            for (label, value) in [("CIPHER", cipher), ("ISSUER", issuer), ("SUBJECT", subject)] {
+                if let Some(v) = value.as_deref().filter(|s| !s.is_empty()) {
+                    parts.push(format!(
+                        "{label} {}",
+                        server_admin::sql_literal_ex(SqlDialect::Mysql, v, backslash_escapes)
+                    ));
+                }
+            }
+            if parts.is_empty() {
+                "SSL".to_string()
+            } else {
+                parts.join(" AND ")
+            }
+        }
+    }
+}
+
 /// Privilege failures reading mysql.user become actionable messages.
 fn friendly_user_error(err: AppError) -> AppError {
     let msg = err.to_string();
@@ -1944,7 +2274,10 @@ mod tests {
         assert_eq!(line_items.name, "fk_line_items");
         assert_eq!(line_items.table.as_deref(), Some("line_items"));
         assert_eq!(line_items.ref_table, "products");
-        assert_eq!(line_items.columns, vec!["order_id", "warehouse_id", "region_id"]);
+        assert_eq!(
+            line_items.columns,
+            vec!["order_id", "warehouse_id", "region_id"]
+        );
         assert_eq!(line_items.ref_columns, vec!["id", "depot", "region"]);
         assert_eq!(line_items.on_delete.as_deref(), Some("CASCADE"));
 
@@ -1999,10 +2332,7 @@ mod tests {
         assert_eq!(fks[0].ref_table, "customers");
         // Same-schema parent normalizes to None (forward-listing semantics).
         assert_eq!(fks[0].ref_db, None);
-        assert_eq!(
-            fks[0].columns,
-            vec!["customer_id", "secondary_id"]
-        );
+        assert_eq!(fks[0].columns, vec!["customer_id", "secondary_id"]);
 
         // Cross-schema parent keeps its schema so the UI can skip the edge.
         assert_eq!(fks[1].name, "fk_orders_regions");
@@ -2012,7 +2342,12 @@ mod tests {
 
     #[test]
     fn integer_types_render_with_unsigned_suffix() {
-        let signed = col(ColumnType::MYSQL_TYPE_LONGLONG, 20, 63, ColumnFlags::empty());
+        let signed = col(
+            ColumnType::MYSQL_TYPE_LONGLONG,
+            20,
+            63,
+            ColumnFlags::empty(),
+        );
         assert_eq!(result_type_string(&signed), "bigint");
 
         let unsigned = col(
@@ -2027,7 +2362,12 @@ mod tests {
     #[test]
     fn string_types_normalize_length_by_charset() {
         // utf8mb4 reports byte-length on the wire (4 bytes/char).
-        let utf8mb4 = col(ColumnType::MYSQL_TYPE_VAR_STRING, 160, 255, ColumnFlags::empty());
+        let utf8mb4 = col(
+            ColumnType::MYSQL_TYPE_VAR_STRING,
+            160,
+            255,
+            ColumnFlags::empty(),
+        );
         assert_eq!(result_type_string(&utf8mb4), "varchar(40)");
 
         let latin1 = col(ColumnType::MYSQL_TYPE_STRING, 32, 8, ColumnFlags::empty());
@@ -2036,7 +2376,12 @@ mod tests {
 
     #[test]
     fn blob_family_uses_charset_and_size() {
-        let text = col(ColumnType::MYSQL_TYPE_BLOB, 65_535, 33, ColumnFlags::empty());
+        let text = col(
+            ColumnType::MYSQL_TYPE_BLOB,
+            65_535,
+            33,
+            ColumnFlags::empty(),
+        );
         assert_eq!(result_type_string(&text), "text");
 
         let longblob = col(
@@ -2053,11 +2398,21 @@ mod tests {
 
     #[test]
     fn temporal_and_decimal_types_render() {
-        let dt = col(ColumnType::MYSQL_TYPE_DATETIME, 19, 63, ColumnFlags::empty());
+        let dt = col(
+            ColumnType::MYSQL_TYPE_DATETIME,
+            19,
+            63,
+            ColumnFlags::empty(),
+        );
         assert_eq!(result_type_string(&dt), "datetime");
 
-        let dec = col(ColumnType::MYSQL_TYPE_NEWDECIMAL, 10, 63, ColumnFlags::empty())
-            .with_decimals(2);
+        let dec = col(
+            ColumnType::MYSQL_TYPE_NEWDECIMAL,
+            10,
+            63,
+            ColumnFlags::empty(),
+        )
+        .with_decimals(2);
         assert_eq!(result_type_string(&dec), "decimal(10, 2)");
 
         let dec_unsigned = col(
@@ -2077,6 +2432,54 @@ mod tests {
         let snippet = sql_snippet(&long);
         assert_eq!(snippet.chars().count(), 121); // 120 chars + ellipsis
         assert!(snippet.ends_with('…'));
+    }
+}
+
+#[cfg(test)]
+mod user_read_tests {
+    use super::*;
+
+    #[test]
+    fn user_column_expressions_reference_their_peeked_column() {
+        // Regression: the SHOW COLUMNS peek must test the bare column name
+        // while the SELECT references the (CAST-wrapped) expression. Testing
+        // the expression against column names silently dropped
+        // ssl_cipher/x509_*/password_last_changed from every rich user read.
+        for (column, expr) in USER_COLUMN_EXPRS {
+            assert!(
+                expr.contains(column),
+                "select expression {expr:?} does not reference peeked column {column:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod use_database_tests {
+    use super::*;
+
+    #[test]
+    fn plain_name_is_quoted() {
+        assert_eq!(use_database_sql("shop").unwrap(), "USE `shop`");
+    }
+
+    #[test]
+    fn backticks_double_against_injection() {
+        assert_eq!(
+            use_database_sql("a`b; DROP DATABASE x").unwrap(),
+            "USE `a``b; DROP DATABASE x`"
+        );
+    }
+
+    #[test]
+    fn surrounding_whitespace_is_trimmed() {
+        assert_eq!(use_database_sql("  shop  ").unwrap(), "USE `shop`");
+    }
+
+    #[test]
+    fn blank_name_is_rejected() {
+        let err = use_database_sql("   ").unwrap_err();
+        assert!(err.to_string().contains("empty"));
     }
 }
 
@@ -2110,7 +2513,10 @@ mod tls_tests {
     #[test]
     fn required_always_wants_tls() {
         assert!(wants_tls(&config(SslMode::Required, None)));
-        assert!(wants_tls(&config(SslMode::Required, files(Some("/ca"), None, None))));
+        assert!(wants_tls(&config(
+            SslMode::Required,
+            files(Some("/ca"), None, None)
+        )));
     }
 
     #[test]
@@ -2148,5 +2554,54 @@ mod tls_tests {
         // Identity requires BOTH cert and key: cert alone is skipped.
         let cfg = config(SslMode::Preferred, files(None, Some("/cert.pem"), None));
         let _ = build_ssl_opts(&cfg);
+    }
+}
+
+#[cfg(test)]
+mod require_clause_tests {
+    use super::*;
+    use crate::connections::RequireSsl;
+
+    #[test]
+    fn plain_postures_render_keywords() {
+        assert_eq!(require_clause_sql(&RequireSsl::None, true), "NONE");
+        assert_eq!(require_clause_sql(&RequireSsl::Ssl, true), "SSL");
+        assert_eq!(require_clause_sql(&RequireSsl::X509, true), "X509");
+    }
+
+    #[test]
+    fn specified_joins_nonempty_parts_with_and() {
+        let tls = RequireSsl::Specified {
+            cipher: Some("AES256-SHA".into()),
+            issuer: None,
+            subject: Some("CN=db".into()),
+        };
+        assert_eq!(
+            require_clause_sql(&tls, true),
+            "CIPHER 'AES256-SHA' AND SUBJECT 'CN=db'"
+        );
+    }
+
+    #[test]
+    fn specified_escapes_quotes_and_backslashes() {
+        let tls = RequireSsl::Specified {
+            cipher: Some("it's".into()),
+            issuer: Some(r"back\slash".into()),
+            subject: None,
+        };
+        assert_eq!(
+            require_clause_sql(&tls, true),
+            r"CIPHER 'it''s' AND ISSUER 'back\\slash'"
+        );
+    }
+
+    #[test]
+    fn fully_empty_specified_downgrades_to_ssl() {
+        let tls = RequireSsl::Specified {
+            cipher: None,
+            issuer: Some(String::new()),
+            subject: None,
+        };
+        assert_eq!(require_clause_sql(&tls, true), "SSL");
     }
 }

@@ -18,8 +18,8 @@
 // later phases; keep dead-code analysis useful by scoping the allowance here.
 #![allow(dead_code)]
 
-mod commands;
 pub mod ai;
+mod commands;
 pub mod connections;
 mod credentials;
 mod error;
@@ -81,7 +81,9 @@ fn build_menu(app: &tauri::App) -> tauri::Result<()> {
         .text("menu-about", "About DBobcat")
         .build()?;
 
-    let menu = MenuBuilder::new(app).items(&[&file, &edit, &view, &help]).build()?;
+    let menu = MenuBuilder::new(app)
+        .items(&[&file, &edit, &view, &help])
+        .build()?;
     app.set_menu(menu)?;
     Ok(())
 }

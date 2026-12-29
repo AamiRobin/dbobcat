@@ -17,8 +17,6 @@ export interface QueryTabState {
   running: boolean;
   /** Frontend wall-clock duration of the last run (includes IPC overhead). */
   totalMs: number | null;
-  /** Database context for schema autocompletion (no session USE is issued). */
-  db: string | null;
   /** Increments on every completed run — used to reset result-tab focus. */
   runNonce: number;
   /** Heidi default: first error aborts the rest of the script. */
@@ -42,7 +40,6 @@ export const EMPTY_QUERY_TAB: QueryTabState = {
   outcomes: null,
   running: false,
   totalMs: null,
-  db: null,
   runNonce: 0,
   stopOnError: true,
   executedSql: null,

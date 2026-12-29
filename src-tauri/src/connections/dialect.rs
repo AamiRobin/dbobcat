@@ -282,7 +282,10 @@ mod tests {
     fn insert_verbs_carry_ignore_flavour() {
         assert_eq!(SqlDialect::Mysql.insert_verb(true), "INSERT IGNORE INTO");
         assert_eq!(SqlDialect::Mysql.insert_verb(false), "INSERT INTO");
-        assert_eq!(SqlDialect::Sqlite.insert_verb(true), "INSERT OR IGNORE INTO");
+        assert_eq!(
+            SqlDialect::Sqlite.insert_verb(true),
+            "INSERT OR IGNORE INTO"
+        );
         assert_eq!(SqlDialect::Postgres.insert_verb(true), "INSERT INTO");
     }
 

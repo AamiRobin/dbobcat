@@ -178,10 +178,20 @@ pub struct AgentRunResult {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentEvent {
-    TextDelta { delta: String },
-    ToolStart { name: String },
-    ToolEnd { name: String, ok: bool, summary: String },
-    Notice { message: String },
+    TextDelta {
+        delta: String,
+    },
+    ToolStart {
+        name: String,
+    },
+    ToolEnd {
+        name: String,
+        ok: bool,
+        summary: String,
+    },
+    Notice {
+        message: String,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -289,14 +299,15 @@ pub fn gate_query(
         _ => "unknown",
     };
     let approved = grant
-        .map(|g| {
-            g.conn_id == conn_id && g.db == db && normalize(&g.sql) == normalize(sql)
-        })
+        .map(|g| g.conn_id == conn_id && g.db == db && normalize(&g.sql) == normalize(sql))
         .unwrap_or(false);
     if approved {
         Gate::Run
     } else {
-        Gate::Ask { sql: sql.to_string(), risk: risk.to_string() }
+        Gate::Ask {
+            sql: sql.to_string(),
+            risk: risk.to_string(),
+        }
     }
 }
 
@@ -325,7 +336,10 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Database access the loop needs. Abstract so the loop is testable.
 pub trait AgentBackend {
-    fn list_tables<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, crate::error::Result<String>>;
+    fn list_tables<'a>(
+        &'a mut self,
+        database: &'a str,
+    ) -> BoxFuture<'a, crate::error::Result<String>>;
     fn describe_table<'a>(
         &'a mut self,
         database: &'a str,
@@ -356,20 +370,25 @@ impl AgentBackend for ManagerBackend<'_> {
                 // SQLite sessions are single-file: the label IS the target.
                 SqlDialect::Sqlite => return Ok(None),
             };
-            let outcomes = self.manager.run_script(self.conn_id, sql.into(), true).await?;
+            let outcomes = self
+                .manager
+                .run_script(self.conn_id, sql.into(), true)
+                .await?;
             let live = outcomes.iter().find_map(|outcome| match outcome {
-                QueryOutcome::ResultSet { rows, .. } => {
-                    rows.first().and_then(|row| row.first()).map(|cell| {
-                        crate::export::formatters::cell_text(cell, "")
-                    })
-                }
+                QueryOutcome::ResultSet { rows, .. } => rows
+                    .first()
+                    .and_then(|row| row.first())
+                    .map(|cell| crate::export::formatters::cell_text(cell, "")),
                 _ => None,
             });
             Ok(live)
         })
     }
 
-    fn list_tables<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, crate::error::Result<String>> {
+    fn list_tables<'a>(
+        &'a mut self,
+        database: &'a str,
+    ) -> BoxFuture<'a, crate::error::Result<String>> {
         Box::pin(async move {
             let tables = self.manager.list_tables(self.conn_id, database).await?;
             let mut lines: Vec<String> = tables
@@ -399,7 +418,10 @@ impl AgentBackend for ManagerBackend<'_> {
         table: &'a str,
     ) -> BoxFuture<'a, crate::error::Result<String>> {
         Box::pin(async move {
-            let columns = self.manager.describe_table(self.conn_id, database, table).await?;
+            let columns = self
+                .manager
+                .describe_table(self.conn_id, database, table)
+                .await?;
             let mut out = String::new();
             for c in &columns {
                 out.push_str(&c.name);
@@ -440,7 +462,12 @@ fn format_outcomes(outcomes: &[QueryOutcome]) -> String {
     let mut out = String::new();
     for outcome in outcomes {
         match outcome {
-            QueryOutcome::ResultSet { columns, rows, truncated, .. } => {
+            QueryOutcome::ResultSet {
+                columns,
+                rows,
+                truncated,
+                ..
+            } => {
                 let header: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
                 out.push_str(&header.join(" | "));
                 out.push('\n');
@@ -533,13 +560,17 @@ pub async fn run_agent(
         request
             .messages
             .push(WireMessage::assistant_with_tool_calls(vec![resume.call]));
-        request.messages.push(WireMessage::tool_result(&call_id, result_text));
+        request
+            .messages
+            .push(WireMessage::tool_result(&call_id, result_text));
         resume_replayed = true;
     }
     // Insert-or-refresh the system prompt: schema/dialect may have changed
     // since an earlier run, and stale instructions are worse than none.
-    let fresh_system =
-        WireMessage::text("system", build_system_prompt(ctx.dialect, ctx.db, ctx.schema));
+    let fresh_system = WireMessage::text(
+        "system",
+        build_system_prompt(ctx.dialect, ctx.db, ctx.schema),
+    );
     match request.messages.first_mut() {
         Some(message) if message.role == "system" => *message = fresh_system,
         _ => request.messages.insert(0, fresh_system),
@@ -559,11 +590,19 @@ pub async fn run_agent(
 
         // Text deltas stream straight to the UI as agent events.
         let mut on_text = |delta: &str| {
-            (ctx.on_event)(AgentEvent::TextDelta { delta: delta.to_string() });
+            (ctx.on_event)(AgentEvent::TextDelta {
+                delta: delta.to_string(),
+            });
         };
         let outcome = match ctx
             .provider
-            .chat(&request.messages, &tools, MAX_TOKENS, ctx.cancel, &mut on_text)
+            .chat(
+                &request.messages,
+                &tools,
+                MAX_TOKENS,
+                ctx.cancel,
+                &mut on_text,
+            )
             .await
         {
             Ok(outcome) => outcome,
@@ -571,7 +610,9 @@ pub async fn run_agent(
             // discard the enriched history: the model has to learn the
             // write already ran, or it may propose it again (double-apply).
             Err(e) if resume_replayed => {
-                (ctx.on_event)(AgentEvent::Notice { message: e.to_string() });
+                (ctx.on_event)(AgentEvent::Notice {
+                    message: e.to_string(),
+                });
                 return Ok(AgentRunResult {
                     status: AgentStatus::Cancelled,
                     text: String::new(),
@@ -720,9 +761,10 @@ pub async fn run_agent(
                             ok: false,
                             summary: "missing sql argument".into(),
                         });
-                        request
-                            .messages
-                            .push(WireMessage::tool_result(&call.id, "Rejected: the sql argument is required."));
+                        request.messages.push(WireMessage::tool_result(
+                            &call.id,
+                            "Rejected: the sql argument is required.",
+                        ));
                         answered.insert(call.id.clone());
                         continue;
                     };
@@ -740,7 +782,11 @@ pub async fn run_agent(
                 "list_tables" => {
                     let result = ctx.backend.list_tables(ctx.db).await;
                     let (ok, summary) = summarize(&result);
-                    (ctx.on_event)(AgentEvent::ToolEnd { name: name.clone(), ok, summary });
+                    (ctx.on_event)(AgentEvent::ToolEnd {
+                        name: name.clone(),
+                        ok,
+                        summary,
+                    });
                     result.unwrap_or_else(|e| format!("ERROR: {e}"))
                 }
                 "describe_table" => {
@@ -751,13 +797,19 @@ pub async fn run_agent(
                             ok: false,
                             summary: "missing table argument".into(),
                         });
-                        request.messages.push(WireMessage::tool_result(&call.id, message));
+                        request
+                            .messages
+                            .push(WireMessage::tool_result(&call.id, message));
                         answered.insert(call.id.clone());
                         continue;
                     };
                     let result = ctx.backend.describe_table(ctx.db, &table).await;
                     let (ok, summary) = summarize(&result);
-                    (ctx.on_event)(AgentEvent::ToolEnd { name: name.clone(), ok, summary });
+                    (ctx.on_event)(AgentEvent::ToolEnd {
+                        name: name.clone(),
+                        ok,
+                        summary,
+                    });
                     result.unwrap_or_else(|e| format!("ERROR: {e}"))
                 }
                 "get_current_time" => {
@@ -782,7 +834,9 @@ pub async fn run_agent(
                     message
                 }
             };
-            request.messages.push(WireMessage::tool_result(&call.id, content));
+            request
+                .messages
+                .push(WireMessage::tool_result(&call.id, content));
             answered.insert(call.id.clone());
         }
     }
@@ -791,7 +845,9 @@ pub async fn run_agent(
         message: format!("Turn limit reached ({MAX_TURNS})."),
     });
     let text = "I stopped after the turn limit. Ask me to continue if needed.".to_string();
-    request.messages.push(WireMessage::text("assistant", text.clone()));
+    request
+        .messages
+        .push(WireMessage::text("assistant", text.clone()));
     Ok(AgentRunResult {
         status: AgentStatus::Done,
         text,
@@ -815,7 +871,9 @@ async fn replay_resume(ctx: &mut AgentContext<'_>, resume: &AgentResume) -> Stri
         } else {
             format!("NOT EXECUTED: {message}")
         };
-        (ctx.on_event)(AgentEvent::Notice { message: text.clone() });
+        (ctx.on_event)(AgentEvent::Notice {
+            message: text.clone(),
+        });
         (ctx.on_event)(AgentEvent::ToolEnd {
             name: "execute_query".into(),
             ok: false,
@@ -870,7 +928,9 @@ async fn replay_resume(ctx: &mut AgentContext<'_>, resume: &AgentResume) -> Stri
             );
         }
     }
-    (ctx.on_event)(AgentEvent::ToolStart { name: "execute_query".into() });
+    (ctx.on_event)(AgentEvent::ToolStart {
+        name: "execute_query".into(),
+    });
     let result = ctx.backend.run_sql(&sql).await;
     let (ok, summary) = summarize(&result);
     (ctx.on_event)(AgentEvent::ToolEnd {
@@ -891,9 +951,7 @@ fn summarize(result: &crate::error::Result<String>) -> (bool, String) {
         Ok(text) => {
             // run_script reports per-statement SQL errors INSIDE the Ok
             // payload (`ERROR: …` lines) — the tool line must reflect that.
-            let ok = !text
-                .lines()
-                .any(|l| l.trim_start().starts_with("ERROR:"));
+            let ok = !text.lines().any(|l| l.trim_start().starts_with("ERROR:"));
             let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
             (ok, first.chars().take(80).collect())
         }
@@ -951,9 +1009,7 @@ mod tests {
     }
 
     impl AgentBackend for TestBackend {
-        fn live_database<'a>(
-            &'a mut self,
-        ) -> BoxFuture<'a, crate::error::Result<Option<String>>> {
+        fn live_database<'a>(&'a mut self) -> BoxFuture<'a, crate::error::Result<Option<String>>> {
             Box::pin(async { Ok(self.live_db.clone()) })
         }
 
@@ -1087,7 +1143,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(paused.status, AgentStatus::AwaitingConfirmation);
-        assert!(backend.executed.is_empty(), "write must not run before approval");
+        assert!(
+            backend.executed.is_empty(),
+            "write must not run before approval"
+        );
         assert_eq!(paused.pending.as_ref().unwrap().sql, write);
 
         // Resume with a grant bound to connection 7 / shop / exact SQL.
@@ -1186,18 +1245,23 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(resumed.status, AgentStatus::Done);
-        assert!(backend.executed.is_empty(), "mismatched grant must void the write");
-        assert!(resumed
-            .messages
-            .iter()
-            .any(|m| m.role == "tool" && m.content.as_deref().unwrap_or("").contains("NOT EXECUTED")));
+        assert!(
+            backend.executed.is_empty(),
+            "mismatched grant must void the write"
+        );
+        assert!(resumed.messages.iter().any(
+            |m| m.role == "tool" && m.content.as_deref().unwrap_or("").contains("NOT EXECUTED")
+        ));
     }
 
     #[tokio::test]
     async fn decline_tells_the_model_not_to_retry() {
         let write = "UPDATE t SET a = 1 WHERE id = 1";
         let mut provider = Scripted {
-            turns: VecDeque::from([tool_turn(vec![call("c1", write)]), text_turn("Okay, I won't.")]),
+            turns: VecDeque::from([
+                tool_turn(vec![call("c1", write)]),
+                text_turn("Okay, I won't."),
+            ]),
         };
         let mut backend = TestBackend {
             results: VecDeque::new(),
@@ -1318,18 +1382,26 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(resumed.status, AgentStatus::Done);
-        assert!(backend.executed.is_empty(), "drifted live db must void the write");
-        assert!(resumed
-            .messages
-            .iter()
-            .any(|m| m.role == "tool" && m.content.as_deref().unwrap_or("").contains("NOT EXECUTED")));
+        assert!(
+            backend.executed.is_empty(),
+            "drifted live db must void the write"
+        );
+        assert!(resumed.messages.iter().any(
+            |m| m.role == "tool" && m.content.as_deref().unwrap_or("").contains("NOT EXECUTED")
+        ));
     }
 
     #[test]
     fn gate_requires_exact_grant_match() {
         let assessment = sql_risk::assess("UPDATE t SET a = 1 WHERE id = 2", SqlDialect::Mysql);
         assert!(matches!(
-            gate_query("UPDATE t SET a = 1 WHERE id = 2", &assessment, 1, "shop", None),
+            gate_query(
+                "UPDATE t SET a = 1 WHERE id = 2",
+                &assessment,
+                1,
+                "shop",
+                None
+            ),
             Gate::Ask { .. }
         ));
         // Grant for another connection → ask.
@@ -1354,7 +1426,13 @@ mod tests {
             db: "shop".into(),
         };
         assert!(matches!(
-            gate_query("UPDATE t SET a = 1 WHERE id = 2", &assessment, 1, "shop", Some(&grant)),
+            gate_query(
+                "UPDATE t SET a = 1 WHERE id = 2",
+                &assessment,
+                1,
+                "shop",
+                Some(&grant)
+            ),
             Gate::Run
         ));
     }

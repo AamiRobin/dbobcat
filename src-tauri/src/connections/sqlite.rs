@@ -31,12 +31,12 @@ use crate::connections::sql::{
 };
 use crate::connections::traits::DbConnection;
 use crate::connections::{
-    ApplyChangesRequest, ApplyChangesResult, ColumnDef, ColumnMeta, SchemaCache,
-    DatabaseInfo, DefaultKind, DistinctValue, EventMeta, ExecResult, FilterSpec, ForeignKeyMeta,
-    IndexKind, IndexMeta, MaintenanceOp, ObjectKind, QueryOutcome, QueryPageRequest,
-    QueryPageResult, ResolvedConnectionConfig, ResultColumnMeta, RowError, RowValue, RowsChunk,
-    RoutineKind, RoutineMeta, ServerInfo, ShowCreateKind, ShowCreateResult, TableDdl,
-    TableKind, TableMeta, TableOptions, TableSchemaData, TriggerMeta,
+    ApplyChangesRequest, ApplyChangesResult, ColumnDef, ColumnMeta, DatabaseInfo, DefaultKind,
+    DistinctValue, EventMeta, ExecResult, FilterSpec, ForeignKeyMeta, IndexKind, IndexMeta,
+    MaintenanceOp, ObjectKind, QueryOutcome, QueryPageRequest, QueryPageResult,
+    ResolvedConnectionConfig, ResultColumnMeta, RoutineKind, RoutineMeta, RowError, RowValue,
+    RowsChunk, SchemaCache, ServerInfo, ShowCreateKind, ShowCreateResult, TableDdl, TableKind,
+    TableMeta, TableOptions, TableSchemaData, TriggerMeta,
 };
 use crate::error::{AppError, Result};
 
@@ -51,15 +51,7 @@ const MAX_BIND_PARAMS: usize = 32_000;
 
 /// One raw `PRAGMA foreign_key_list` row of a referencing child:
 /// `(child_table, fk_id, ref_table, from_col, to_col, on_update, on_delete)`.
-pub(crate) type LiteFkRow = (
-    String,
-    i64,
-    String,
-    String,
-    Option<String>,
-    String,
-    String,
-);
+pub(crate) type LiteFkRow = (String, i64, String, String, Option<String>, String, String);
 
 /// Group raw `PRAGMA foreign_key_list` rows that reference `parent_table`
 /// into one [`ForeignKeyMeta`] per (child table, FK id). Rows must already
@@ -69,7 +61,9 @@ pub(crate) fn group_lite_referencing_fks(
     parent_table: &str,
     raw: Vec<LiteFkRow>,
 ) -> Vec<ForeignKeyMeta> {
-    debug_assert!(raw.iter().all(|(_, _, ref_table, ..)| ref_table == parent_table));
+    debug_assert!(raw
+        .iter()
+        .all(|(_, _, ref_table, ..)| ref_table == parent_table));
     group_lite_fks(raw)
 }
 
@@ -165,7 +159,11 @@ impl SqliteConnection {
                     name: row.get(1)?,
                     data_type: {
                         let t: String = row.get(2)?;
-                        if t.is_empty() { "BLOB".to_string() } else { t }
+                        if t.is_empty() {
+                            "BLOB".to_string()
+                        } else {
+                            t
+                        }
                     },
                     nullable: row.get::<_, i64>(3)? == 0,
                     key: if row.get::<_, i64>(5)? > 0 {
@@ -198,9 +196,7 @@ fn display_name_of(path: &str) -> String {
 }
 
 /// Lock the connection, translating poisoning into a clean error.
-fn lock_conn(
-    conn: &Arc<Mutex<Connection>>,
-) -> Result<std::sync::MutexGuard<'_, Connection>> {
+fn lock_conn(conn: &Arc<Mutex<Connection>>) -> Result<std::sync::MutexGuard<'_, Connection>> {
     conn.lock()
         .map_err(|_| AppError::Db("SQLite connection lock poisoned".into()))
 }
@@ -308,10 +304,7 @@ pub(crate) fn classify_lite_default(raw: Option<&str>) -> (DefaultKind, Option<S
                     i += 2;
                     continue;
                 }
-                return (
-                    DefaultKind::Value,
-                    Some(rest[..i].replace("''", "'")),
-                );
+                return (DefaultKind::Value, Some(rest[..i].replace("''", "'")));
             }
             i += 1;
         }
@@ -338,13 +331,10 @@ pub(crate) fn parse_lite_trigger(sql: &str) -> (String, String, String) {
     let table = upper
         .find(" ON ")
         .and_then(|pos| {
-            upper[pos + 4..]
-                .split_whitespace()
-                .next()
-                .map(|word| {
-                    word.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '"')
-                        .replace('"', "")
-                })
+            upper[pos + 4..].split_whitespace().next().map(|word| {
+                word.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '"')
+                    .replace('"', "")
+            })
         })
         .unwrap_or_default();
     (timing, event, table)
@@ -388,7 +378,10 @@ pub(crate) fn lite_column_definition(d: SqlDialect, col: &ColumnDef) -> String {
 }
 
 /// CREATE TABLE for new tables (designer).
-pub(crate) fn lite_create_table(db: &str, req: &crate::connections::CreateTableRequest) -> Result<String> {
+pub(crate) fn lite_create_table(
+    db: &str,
+    req: &crate::connections::CreateTableRequest,
+) -> Result<String> {
     let d = SqlDialect::Sqlite;
     let _ = db; // SQLite tables live inside the single attached file
     let name = req.name.trim();
@@ -399,7 +392,11 @@ pub(crate) fn lite_create_table(db: &str, req: &crate::connections::CreateTableR
         return Err(AppError::Db("a table needs at least one column".into()));
     }
 
-    let mut body: Vec<String> = req.columns.iter().map(|c| lite_column_definition(d, c)).collect();
+    let mut body: Vec<String> = req
+        .columns
+        .iter()
+        .map(|c| lite_column_definition(d, c))
+        .collect();
     for idx in &req.indexes {
         let cols = idx
             .columns
@@ -445,7 +442,9 @@ pub(crate) fn lite_create_table(db: &str, req: &crate::connections::CreateTableR
 
     let mut extra: Vec<String> = Vec::new();
     for idx in req.indexes.iter().filter(|ix| {
-        ix.kind == IndexKind::Index || ix.kind == IndexKind::Fulltext || ix.kind == IndexKind::Spatial
+        ix.kind == IndexKind::Index
+            || ix.kind == IndexKind::Fulltext
+            || ix.kind == IndexKind::Spatial
     }) {
         let cols = idx
             .columns
@@ -482,10 +481,7 @@ pub struct LiteAlterPlan {
 /// RENAME COLUMN/TABLE, DROP COLUMN, plain index create/drop. Everything
 /// else (type/default/nullability/FK/options changes) reports Unsupported —
 /// SQLite requires a recreate-and-copy recipe for those.
-pub(crate) fn lite_alter_plan(
-    current: &TableDdl,
-    desired: &TableDdl,
-) -> Result<LiteAlterPlan> {
+pub(crate) fn lite_alter_plan(current: &TableDdl, desired: &TableDdl) -> Result<LiteAlterPlan> {
     let d = SqlDialect::Sqlite;
     let mut plan = LiteAlterPlan::default();
     let src = d.quote_ident(&current.table);
@@ -505,7 +501,11 @@ pub(crate) fn lite_alter_plan(
     // Columns ---------------------------------------------------------------
     for col in &desired.columns {
         let key = col.previous_name.as_deref().unwrap_or(col.name.as_str());
-        match current.columns.iter().find(|c| c.name.eq_ignore_ascii_case(key)) {
+        match current
+            .columns
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(key))
+        {
             None => {
                 if col.auto_increment {
                     return Err(unsupported("AUTO_INCREMENT columns"));
@@ -523,14 +523,19 @@ pub(crate) fn lite_alter_plan(
                         d.quote_ident(&col.name)
                     ));
                 }
-                let content_same = cur.data_type.trim().eq_ignore_ascii_case(col.data_type.trim())
+                let content_same = cur
+                    .data_type
+                    .trim()
+                    .eq_ignore_ascii_case(col.data_type.trim())
                     && cur.nullable == col.nullable
                     && cur.default_kind == col.default_kind
                     && cur.default_value == col.default_value
                     && cur.auto_increment == col.auto_increment
                     && cur.generated == col.generated;
                 if !content_same {
-                    return Err(unsupported(format!("modifying column `{}`", col.name).as_str()));
+                    return Err(unsupported(
+                        format!("modifying column `{}`", col.name).as_str(),
+                    ));
                 }
             }
         }
@@ -580,7 +585,11 @@ pub(crate) fn lite_alter_plan(
             .join(", ");
         plan.statements.push(format!(
             "CREATE {}INDEX {} ON {src} ({cols})",
-            if idx.kind == IndexKind::Unique { "UNIQUE " } else { "" },
+            if idx.kind == IndexKind::Unique {
+                "UNIQUE "
+            } else {
+                ""
+            },
             d.quote_ident(&idx.name)
         ));
     }
@@ -610,10 +619,14 @@ pub(crate) fn lite_drop_sql(kind: ObjectKind, name: &str) -> Result<String> {
         ObjectKind::View => format!("DROP VIEW {}", d.quote_ident(name)),
         ObjectKind::Trigger => format!("DROP TRIGGER {}", d.quote_ident(name)),
         ObjectKind::Routine => {
-            return Err(AppError::Unsupported("SQLite has no stored routines".into()))
+            return Err(AppError::Unsupported(
+                "SQLite has no stored routines".into(),
+            ))
         }
         ObjectKind::Event => {
-            return Err(AppError::Unsupported("SQLite has no scheduled events".into()))
+            return Err(AppError::Unsupported(
+                "SQLite has no scheduled events".into(),
+            ))
         }
     })
 }
@@ -659,6 +672,18 @@ impl DbConnection for SqliteConnection {
         // Dropping the Arc closes the file once the last clone goes away.
     }
 
+    async fn use_database(&mut self, database: &str) -> Result<()> {
+        // File-per-session: the single tree entry IS this connection's
+        // database; anything else does not exist for the session.
+        if database == self.db_name {
+            return Ok(());
+        }
+        Err(AppError::Unsupported(format!(
+            "SQLite is file-per-database — this session is '{}'",
+            self.db_name
+        )))
+    }
+
     async fn list_databases(&mut self) -> Result<Vec<DatabaseInfo>> {
         Ok(vec![DatabaseInfo {
             name: self.db_name.clone(),
@@ -678,10 +703,7 @@ impl DbConnection for SqliteConnection {
             .map_err(rusqlite_err)?;
         let rows = stmt
             .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                ))
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(rusqlite_err)?;
         let mut metas: Vec<TableMeta> = Vec::new();
@@ -689,7 +711,11 @@ impl DbConnection for SqliteConnection {
             let (name, kind) = row.map_err(rusqlite_err)?;
             metas.push(TableMeta {
                 name,
-                kind: if kind == "view" { TableKind::View } else { TableKind::Table },
+                kind: if kind == "view" {
+                    TableKind::View
+                } else {
+                    TableKind::Table
+                },
                 rows: None,
                 size_bytes: None,
                 comment: None,
@@ -714,7 +740,6 @@ impl DbConnection for SqliteConnection {
     fn clear_schema_cache(&mut self) {
         self.schema.clear();
     }
-
 
     async fn list_schema_columns(&mut self, _database: &str) -> Result<Vec<TableSchemaData>> {
         let d = SqlDialect::Sqlite;
@@ -744,7 +769,11 @@ impl DbConnection for SqliteConnection {
                         name: row.get(1)?,
                         data_type: {
                             let t: String = row.get(2)?;
-                            if t.is_empty() { "BLOB".to_string() } else { t }
+                            if t.is_empty() {
+                                "BLOB".to_string()
+                            } else {
+                                t
+                            }
                         },
                         nullable: row.get::<_, i64>(3)? == 0,
                         key: if row.get::<_, i64>(5)? > 0 {
@@ -987,7 +1016,9 @@ impl DbConnection for SqliteConnection {
 
         let conn = lock_conn(&self.conn)?;
         let count: i64 = conn
-            .query_row(&sql, rusqlite::params_from_iter(params.iter()), |r| r.get(0))
+            .query_row(&sql, rusqlite::params_from_iter(params.iter()), |r| {
+                r.get(0)
+            })
             .map_err(rusqlite_err)?;
         Ok(Some(count.max(0) as u64))
     }
@@ -1043,8 +1074,8 @@ impl DbConnection for SqliteConnection {
             let snippet = sql_snippet(&stmt);
             let started = std::time::Instant::now();
 
-            let result = run_script_statement(&self.conn, &stmt, started)
-                .map_err(|e| e.to_string());
+            let result =
+                run_script_statement(&self.conn, &stmt, started).map_err(|e| e.to_string());
 
             match result {
                 Ok(outcome) => outcomes.push(outcome),
@@ -1063,7 +1094,6 @@ impl DbConnection for SqliteConnection {
 
         Ok(outcomes)
     }
-
 
     // -----------------------------------------------------------------------
     // Object management
@@ -1122,10 +1152,7 @@ impl DbConnection for SqliteConnection {
 
         // Indexes --------------------------------------------------------------
         let mut idx_stmt = conn
-            .prepare(&format!(
-                "PRAGMA index_list({})",
-                d.quote_ident(table)
-            ))
+            .prepare(&format!("PRAGMA index_list({})", d.quote_ident(table)))
             .map_err(rusqlite_err)?;
         let raw_indexes: Vec<(String, i64, String)> = idx_stmt
             .query_map([], |row| {
@@ -1160,6 +1187,7 @@ impl DbConnection for SqliteConnection {
                     kind: IndexKind::Primary,
                     columns: pk_columns_from(&raw_cols),
                     comment: None,
+                    size_bytes: None,
                 });
             } else if !cols.is_empty() {
                 indexes.push(IndexMeta {
@@ -1171,6 +1199,7 @@ impl DbConnection for SqliteConnection {
                     },
                     columns: cols,
                     comment: None,
+                    size_bytes: None,
                 });
             }
         }
@@ -1185,6 +1214,7 @@ impl DbConnection for SqliteConnection {
                     kind: IndexKind::Primary,
                     columns: pk_columns_from(&raw_cols),
                     comment: None,
+                    size_bytes: None,
                 },
             );
         }
@@ -1213,7 +1243,11 @@ impl DbConnection for SqliteConnection {
             .map_err(rusqlite_err)?;
 
         let mut foreign_keys: Vec<ForeignKeyMeta> = Vec::new();
-        for group_id in raw_fks.iter().map(|(id, ..)| *id).collect::<std::collections::BTreeSet<_>>() {
+        for group_id in raw_fks
+            .iter()
+            .map(|(id, ..)| *id)
+            .collect::<std::collections::BTreeSet<_>>()
+        {
             let members: Vec<&_> = raw_fks.iter().filter(|(id, ..)| *id == group_id).collect();
             let (_, _, ref_table, _, _, on_update, on_delete) = members[0];
             foreign_keys.push(ForeignKeyMeta {
@@ -1286,7 +1320,10 @@ impl DbConnection for SqliteConnection {
                 .map_err(rusqlite_err)?
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(rusqlite_err)?;
-            raw.extend(rows.into_iter().filter(|(_, _, ref_table, ..)| ref_table == table));
+            raw.extend(
+                rows.into_iter()
+                    .filter(|(_, _, ref_table, ..)| ref_table == table),
+            );
         }
         Ok(group_lite_referencing_fks(table, raw))
     }
@@ -1301,15 +1338,15 @@ impl DbConnection for SqliteConnection {
         _name: &str,
         _kind: RoutineKind,
     ) -> Result<ShowCreateResult> {
-        Err(AppError::Unsupported("SQLite has no stored routines".into()))
+        Err(AppError::Unsupported(
+            "SQLite has no stored routines".into(),
+        ))
     }
 
     async fn list_triggers(&mut self, _database: &str) -> Result<Vec<TriggerMeta>> {
         let conn = lock_conn(&self.conn)?;
         let mut stmt = conn
-            .prepare(
-                "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name",
-            )
+            .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
             .map_err(rusqlite_err)?;
         let rows = stmt
             .query_map([], |row| {
@@ -1387,10 +1424,7 @@ impl DbConnection for SqliteConnection {
         chunk_size: usize,
         tx: mpsc::Sender<crate::error::Result<RowsChunk>>,
     ) -> Result<u64> {
-        let sql = format!(
-            "SELECT * FROM {}",
-            SqlDialect::Sqlite.quote_ident(table)
-        );
+        let sql = format!("SELECT * FROM {}", SqlDialect::Sqlite.quote_ident(table));
         stream_blocking(self.conn.clone(), sql, chunk_size, tx).await
     }
 
@@ -1433,7 +1467,11 @@ impl DbConnection for SqliteConnection {
             upsert_columns,
         );
         // build_multirow_insert rendered zero row groups; rebuild per batch.
-        let head = base.split(" VALUES ").next().expect("insert head").to_string();
+        let head = base
+            .split(" VALUES ")
+            .next()
+            .expect("insert head")
+            .to_string();
         let upsert_tail = base
             .split_once(" ON CONFLICT ")
             .map(|(_, tail)| format!(" ON CONFLICT {tail}"))
@@ -1447,12 +1485,7 @@ impl DbConnection for SqliteConnection {
         for batch in rows.chunks(rows_per_stmt) {
             let groups = batch
                 .iter()
-                .map(|_| {
-                    format!(
-                        "({})",
-                        vec!["?"; columns.len()].join(", ")
-                    )
-                })
+                .map(|_| format!("({})", vec!["?"; columns.len()].join(", ")))
                 .collect::<Vec<_>>()
                 .join(", ");
             let sql = format!("{head} VALUES {groups}{upsert_tail}");
@@ -1559,7 +1592,6 @@ fn ensure_table_exists(conn: &Connection, table: &str) -> Result<()> {
     Ok(())
 }
 
-
 /// Run a streaming read on the blocking pool, pushing chunks through `tx`
 /// (blocking_send). A closed channel stops the scan early.
 async fn stream_blocking(
@@ -1612,7 +1644,10 @@ async fn stream_blocking(
         }
         if !buffer.is_empty() {
             total += buffer.len() as u64;
-            let _ = tx.blocking_send(Ok(RowsChunk { columns, rows: buffer }));
+            let _ = tx.blocking_send(Ok(RowsChunk {
+                columns,
+                rows: buffer,
+            }));
         }
         Ok(total)
     });
@@ -1786,7 +1821,10 @@ mod tests {
         let plan = lite_alter_plan(&current, &desired).unwrap();
         let joined = plan.statements.join("\n");
         assert!(joined.contains("ADD COLUMN \"age\" INT"), "{joined}");
-        assert!(joined.contains("RENAME COLUMN \"old\" TO \"renamed\""), "{joined}");
+        assert!(
+            joined.contains("RENAME COLUMN \"old\" TO \"renamed\""),
+            "{joined}"
+        );
         assert!(!joined.contains("DROP COLUMN"), "{joined}");
 
         // Drop column ok.
@@ -1866,12 +1904,14 @@ mod tests {
                     kind: IndexKind::Primary,
                     columns: vec!["id".into()],
                     comment: None,
+                    size_bytes: None,
                 },
                 IndexMeta {
                     name: "idx_extra".into(),
                     kind: IndexKind::Index,
                     columns: vec!["id".into()],
                     comment: None,
+                    size_bytes: None,
                 },
             ],
             foreign_keys: vec![ForeignKeyMeta {
@@ -1889,7 +1929,10 @@ mod tests {
         let sql = lite_create_table("main", &req).unwrap();
         assert!(sql.contains("PRIMARY KEY (\"id\")"), "{sql}");
         assert!(sql.contains("CONSTRAINT \"fk_user\" FOREIGN KEY (\"user_id\") REFERENCES \"users\" (\"id\") ON DELETE SET NULL ON UPDATE CASCADE"), "{sql}");
-        assert!(sql.contains("CREATE INDEX \"idx_extra\" ON \"orders\" (\"id\");"), "{sql}");
+        assert!(
+            sql.contains("CREATE INDEX \"idx_extra\" ON \"orders\" (\"id\");"),
+            "{sql}"
+        );
     }
 
     #[test]

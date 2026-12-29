@@ -10,10 +10,7 @@ use serde_json::{json, Value};
 use dbobcat_lib::mcp::tools::McpCtx;
 
 fn unique_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "dbobcat-mcp-e2e-{}-{tag}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("dbobcat-mcp-e2e-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -69,7 +66,9 @@ async fn drive(ctx: &McpCtx, frames: &[Value]) -> Vec<Value> {
     }
     let mut reader = std::io::Cursor::new(input);
     let mut output: Vec<u8> = Vec::new();
-    dbobcat_lib::mcp::run_loop(ctx, &mut reader, &mut output).await.unwrap();
+    dbobcat_lib::mcp::run_loop(ctx, &mut reader, &mut output)
+        .await
+        .unwrap();
     String::from_utf8(output)
         .unwrap()
         .lines()
@@ -136,7 +135,10 @@ async fn full_agent_session_happy_and_refusals() {
     let (is_err, text) = result_text(&responses[2]);
     assert!(!is_err, "{text}");
     assert!(text.contains("sess-allowed"), "{text}");
-    assert!(!text.contains("sess-hidden"), "hidden session leaked: {text}");
+    assert!(
+        !text.contains("sess-hidden"),
+        "hidden session leaked: {text}"
+    );
     assert!(!text.to_lowercase().contains("password"), "{text}");
 
     // list_tables
@@ -164,12 +166,18 @@ async fn full_agent_session_happy_and_refusals() {
     // write → classifier refusal (an isError RESULT, not a protocol error)
     let (is_err, text) = result_text(&responses[7]);
     assert!(is_err, "DELETE must be refused: {text}");
-    assert!(text.contains("rejected") || text.contains("forbids"), "{text}");
+    assert!(
+        text.contains("rejected") || text.contains("forbids"),
+        "{text}"
+    );
 
     // non-allowlisted session → policy refusal
     let (is_err, text) = result_text(&responses[8]);
     assert!(is_err, "hidden session must be refused: {text}");
-    assert!(text.contains("not allowed") || text.contains("unknown"), "{text}");
+    assert!(
+        text.contains("not allowed") || text.contains("unknown"),
+        "{text}"
+    );
 
     // stacked statements → refusal
     let (is_err, text) = result_text(&responses[9]);

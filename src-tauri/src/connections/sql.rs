@@ -125,7 +125,10 @@ pub fn build_where_clause_and(
 ) -> Result<BuiltSql> {
     let search = search.map(str::trim).filter(|s| !s.is_empty());
     if filters.is_empty() && search.is_none() {
-        return Ok(BuiltSql { sql: String::new(), params: Vec::new() });
+        return Ok(BuiltSql {
+            sql: String::new(),
+            params: Vec::new(),
+        });
     }
     let mut marks = Placeholders::new(dialect);
     let mut parts: Vec<String> = Vec::with_capacity(filters.len() + 1);
@@ -157,7 +160,13 @@ pub fn build_where_clause_and(
         params.push(bind_opt(&filter.value));
     }
     if let Some(term) = search {
-        parts.push(search_group(dialect, columns, term, &mut marks, &mut params));
+        parts.push(search_group(
+            dialect,
+            columns,
+            term,
+            &mut marks,
+            &mut params,
+        ));
     }
     Ok(BuiltSql {
         sql: format!(" WHERE {}", parts.join(" AND ")),
@@ -225,10 +234,11 @@ pub fn build_where_clause(
     filter: Option<&FilterSpec>,
 ) -> Result<BuiltSql> {
     match filter {
-        Some(f) => {
-            build_where_clause_and(dialect, columns, std::slice::from_ref(f), None)
-        }
-        None => Ok(BuiltSql { sql: String::new(), params: Vec::new() }),
+        Some(f) => build_where_clause_and(dialect, columns, std::slice::from_ref(f), None),
+        None => Ok(BuiltSql {
+            sql: String::new(),
+            params: Vec::new(),
+        }),
     }
 }
 
@@ -327,7 +337,8 @@ pub fn build_update_sql(
     pk: &[CellAssign],
     set: &[CellAssign],
 ) -> Result<BuiltSql> {
-    let (set_idents, mut params) = prepare_assignments(dialect, columns, set, "update assignments")?;
+    let (set_idents, mut params) =
+        prepare_assignments(dialect, columns, set, "update assignments")?;
     // One placeholder sequence spans SET and WHERE so PostgreSQL numbering
     // ascends left to right ($1..$n).
     let mut marks = Placeholders::new(dialect);
@@ -339,7 +350,11 @@ pub fn build_update_sql(
     let predicate = key_predicate_with(dialect, columns, pk, &mut marks)?;
     params.extend(predicate.params);
     Ok(BuiltSql {
-        sql: format!("UPDATE {table_q} SET {} WHERE {}", set_parts.join(", "), predicate.sql),
+        sql: format!(
+            "UPDATE {table_q} SET {} WHERE {}",
+            set_parts.join(", "),
+            predicate.sql
+        ),
         params,
     })
 }
@@ -577,7 +592,10 @@ mod tests {
         let err = build_order_by_clause(
             SqlDialect::Mysql,
             &cols,
-            &[SortSpec { column: "evil; DROP".into(), direction: SortDirection::Asc }],
+            &[SortSpec {
+                column: "evil; DROP".into(),
+                direction: SortDirection::Asc,
+            }],
         );
         assert!(err.is_err());
 
@@ -585,8 +603,14 @@ mod tests {
             SqlDialect::Mysql,
             &cols,
             &[
-                SortSpec { column: "name".into(), direction: SortDirection::Desc },
-                SortSpec { column: "id".into(), direction: SortDirection::Asc },
+                SortSpec {
+                    column: "name".into(),
+                    direction: SortDirection::Desc,
+                },
+                SortSpec {
+                    column: "id".into(),
+                    direction: SortDirection::Asc,
+                },
             ],
         )
         .unwrap();
@@ -595,7 +619,10 @@ mod tests {
 
     #[test]
     fn empty_order_by_is_empty_clause() {
-        assert_eq!(build_order_by_clause(SqlDialect::Mysql, &sample_columns(), &[]).unwrap(), "");
+        assert_eq!(
+            build_order_by_clause(SqlDialect::Mysql, &sample_columns(), &[]).unwrap(),
+            ""
+        );
     }
 
     #[test]
@@ -605,7 +632,12 @@ mod tests {
         let eq = build_where_clause(
             SqlDialect::Mysql,
             &cols,
-            Some(&FilterSpec { column: "name".into(), op: FilterOp::Eq, value: Some("bob".into()), values: Vec::new() }),
+            Some(&FilterSpec {
+                column: "name".into(),
+                op: FilterOp::Eq,
+                value: Some("bob".into()),
+                values: Vec::new(),
+            }),
         )
         .unwrap();
         assert_eq!(eq.sql, " WHERE `name` = ?");
@@ -614,7 +646,12 @@ mod tests {
         let like = build_where_clause(
             SqlDialect::Mysql,
             &cols,
-            Some(&FilterSpec { column: "name".into(), op: FilterOp::Like, value: Some("%a%".into()), values: Vec::new() }),
+            Some(&FilterSpec {
+                column: "name".into(),
+                op: FilterOp::Like,
+                value: Some("%a%".into()),
+                values: Vec::new(),
+            }),
         )
         .unwrap();
         assert_eq!(like.sql, " WHERE `name` LIKE ?");
@@ -622,7 +659,12 @@ mod tests {
         let nulls = build_where_clause(
             SqlDialect::Mysql,
             &cols,
-            Some(&FilterSpec { column: "score".into(), op: FilterOp::IsNotNull, value: None, values: Vec::new() }),
+            Some(&FilterSpec {
+                column: "score".into(),
+                op: FilterOp::IsNotNull,
+                value: None,
+                values: Vec::new(),
+            }),
         )
         .unwrap();
         assert_eq!(nulls.sql, " WHERE `score` IS NOT NULL");
@@ -632,10 +674,20 @@ mod tests {
         assert!(build_where_clause(
             SqlDialect::Mysql,
             &cols,
-            Some(&FilterSpec { column: "nope".into(), op: FilterOp::Eq, value: None, values: Vec::new() }),
+            Some(&FilterSpec {
+                column: "nope".into(),
+                op: FilterOp::Eq,
+                value: None,
+                values: Vec::new()
+            }),
         )
         .is_err());
-        assert_eq!(build_where_clause(SqlDialect::Mysql, &cols, None).unwrap().sql, "");
+        assert_eq!(
+            build_where_clause(SqlDialect::Mysql, &cols, None)
+                .unwrap()
+                .sql,
+            ""
+        );
     }
 
     #[test]
@@ -645,7 +697,10 @@ mod tests {
             SqlDialect::Mysql,
             "`shop`.`users`",
             &cols,
-            &[col("name", RowValue::Str("Ann".into())), col("score", RowValue::Int(9))],
+            &[
+                col("name", RowValue::Str("Ann".into())),
+                col("score", RowValue::Int(9)),
+            ],
         )
         .unwrap();
         assert_eq!(
@@ -660,7 +715,13 @@ mod tests {
         // Empty inserts make no sense and must be refused.
         assert!(build_insert_sql(SqlDialect::Mysql, "`x`.`y`", &cols, &[]).is_err());
         // Unknown column rejected.
-        assert!(build_insert_sql(SqlDialect::Mysql, "`x`.`y`", &cols, &[col("zz", RowValue::Null)]).is_err());
+        assert!(build_insert_sql(
+            SqlDialect::Mysql,
+            "`x`.`y`",
+            &cols,
+            &[col("zz", RowValue::Null)]
+        )
+        .is_err());
     }
 
     #[test]
@@ -671,7 +732,10 @@ mod tests {
             "`shop`.`users`",
             &cols,
             &[col("id", RowValue::UInt(7))],
-            &[col("name", RowValue::Str("New".into())), col("score", RowValue::Null)],
+            &[
+                col("name", RowValue::Str("New".into())),
+                col("score", RowValue::Null),
+            ],
         )
         .unwrap();
         assert_eq!(
@@ -680,16 +744,26 @@ mod tests {
         );
         assert_eq!(
             built.params,
-            vec![
-                Value::Bytes(b"New".to_vec()),
-                Value::NULL,
-                Value::UInt(7),
-            ]
+            vec![Value::Bytes(b"New".to_vec()), Value::NULL, Value::UInt(7),]
         );
 
         // Missing PK / missing SET both rejected.
-        assert!(build_update_sql(SqlDialect::Mysql, "`x`.`y`", &cols, &[], &[col("name", RowValue::Str("a".into()))]).is_err());
-        assert!(build_update_sql(SqlDialect::Mysql, "`x`.`y`", &cols, &[col("id", RowValue::UInt(1))], &[]).is_err());
+        assert!(build_update_sql(
+            SqlDialect::Mysql,
+            "`x`.`y`",
+            &cols,
+            &[],
+            &[col("name", RowValue::Str("a".into()))]
+        )
+        .is_err());
+        assert!(build_update_sql(
+            SqlDialect::Mysql,
+            "`x`.`y`",
+            &cols,
+            &[col("id", RowValue::UInt(1))],
+            &[]
+        )
+        .is_err());
     }
 
     #[test]
@@ -702,7 +776,10 @@ mod tests {
             &[col("id", RowValue::UInt(3)), col("name", RowValue::Null)],
         )
         .unwrap();
-        assert_eq!(built.sql, "DELETE FROM `t` WHERE `id` = ? AND `name` IS NULL");
+        assert_eq!(
+            built.sql,
+            "DELETE FROM `t` WHERE `id` = ? AND `name` IS NULL"
+        );
         assert_eq!(built.params, vec![Value::UInt(3)]);
 
         assert!(build_delete_sql(SqlDialect::Mysql, "`t`", &cols, &[]).is_err());
@@ -717,7 +794,8 @@ mod tests {
             "INSERT INTO `shop`.`users` (`id`, `name`) VALUES (?, ?), (?, ?)"
         );
 
-        let ignored = build_multirow_insert(SqlDialect::Mysql, "`d`.`t`", &["a".into()], 1, true, None);
+        let ignored =
+            build_multirow_insert(SqlDialect::Mysql, "`d`.`t`", &["a".into()], 1, true, None);
         assert_eq!(
             ignored,
             "INSERT IGNORE INTO `d`.`t` (`a`) VALUES (?) ON DUPLICATE KEY UPDATE `a` = `a`"
@@ -744,13 +822,21 @@ mod tests {
         let where_clause = build_where_clause(
             SqlDialect::Mysql,
             &cols,
-            Some(&FilterSpec { column: "id".into(), op: FilterOp::Gt, value: Some("5".into()), values: Vec::new() }),
+            Some(&FilterSpec {
+                column: "id".into(),
+                op: FilterOp::Gt,
+                value: Some("5".into()),
+                values: Vec::new(),
+            }),
         )
         .unwrap();
         let order = build_order_by_clause(
             SqlDialect::Mysql,
             &cols,
-            &[SortSpec { column: "id".into(), direction: SortDirection::Desc }],
+            &[SortSpec {
+                column: "id".into(),
+                direction: SortDirection::Desc,
+            }],
         )
         .unwrap();
         let sql = build_page_sql(
@@ -779,7 +865,12 @@ mod tests {
         let where_pg = build_where_clause(
             SqlDialect::Postgres,
             &cols,
-            Some(&FilterSpec { column: "name".into(), op: FilterOp::Like, value: Some("%a%".into()), values: Vec::new() }),
+            Some(&FilterSpec {
+                column: "name".into(),
+                op: FilterOp::Like,
+                value: Some("%a%".into()),
+                values: Vec::new(),
+            }),
         )
         .unwrap();
         assert_eq!(where_pg.sql, " WHERE \"name\" LIKE $1");
@@ -788,7 +879,10 @@ mod tests {
             SqlDialect::Postgres,
             "\"shop\".\"users\"",
             &cols,
-            &[col("name", RowValue::Str("Ann".into())), col("score", RowValue::Int(9))],
+            &[
+                col("name", RowValue::Str("Ann".into())),
+                col("score", RowValue::Int(9)),
+            ],
         )
         .unwrap();
         assert_eq!(
@@ -801,7 +895,10 @@ mod tests {
             "\"t\"",
             &cols,
             &[col("id", RowValue::UInt(7))],
-            &[col("name", RowValue::Str("New".into())), col("score", RowValue::Null)],
+            &[
+                col("name", RowValue::Str("New".into())),
+                col("score", RowValue::Null),
+            ],
         )
         .unwrap();
         // One ascending sequence spans SET and WHERE.
@@ -859,7 +956,8 @@ mod tests {
              ON CONFLICT (\"v\") DO UPDATE SET \"v\" = excluded.\"v\""
         );
 
-        let pg_ignore = build_multirow_insert(SqlDialect::Postgres, "\"d\".\"t\"", &cols, 1, true, None);
+        let pg_ignore =
+            build_multirow_insert(SqlDialect::Postgres, "\"d\".\"t\"", &cols, 1, true, None);
         assert!(pg_ignore.ends_with("ON CONFLICT DO NOTHING"), "{pg_ignore}");
 
         let sqlite_ignore =
@@ -884,7 +982,12 @@ mod tests {
         let where_clause = build_where_clause(
             SqlDialect::Postgres,
             &cols,
-            Some(&FilterSpec { column: "id".into(), op: FilterOp::Gt, value: Some("5".into()), values: Vec::new() }),
+            Some(&FilterSpec {
+                column: "id".into(),
+                op: FilterOp::Gt,
+                value: Some("5".into()),
+                values: Vec::new(),
+            }),
         )
         .unwrap();
         let sql = build_page_sql(
@@ -916,11 +1019,7 @@ mod tests {
                 column: "name".into(),
                 op: FilterOp::In,
                 value: None,
-                values: vec![
-                    RowValue::Str("a".into()),
-                    RowValue::Int(3),
-                    RowValue::Null,
-                ],
+                values: vec![RowValue::Str("a".into()), RowValue::Int(3), RowValue::Null],
             }),
         )
         .unwrap();
@@ -1004,7 +1103,11 @@ mod tests {
         assert_eq!(built.sql, " WHERE `name` IN (?, ?) AND `score` > ?");
         assert_eq!(
             built.params,
-            vec![Value::Bytes(b"a".to_vec()), Value::Int(3), Value::Bytes(b"5".to_vec())]
+            vec![
+                Value::Bytes(b"a".to_vec()),
+                Value::Int(3),
+                Value::Bytes(b"5".to_vec())
+            ]
         );
     }
 
@@ -1062,14 +1165,17 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(built.sql, " WHERE \"score\" IS NULL AND \"id\" <= $1 AND \"name\" IS NOT NULL");
+        assert_eq!(
+            built.sql,
+            " WHERE \"score\" IS NULL AND \"id\" <= $1 AND \"name\" IS NOT NULL"
+        );
         assert_eq!(built.params.len(), 1);
     }
 
     #[test]
     fn search_group_ors_all_columns_casts_non_text_and_escapes() {
-        let built = build_where_clause_and(SqlDialect::Mysql, &sample_columns(), &[], Some("50%"))
-            .unwrap();
+        let built =
+            build_where_clause_and(SqlDialect::Mysql, &sample_columns(), &[], Some("50%")).unwrap();
         // `id`/`score` are non-text so they CAST; the term binds as %50!%%.
         // The escape clause's `!` literal parses identically on every engine
         // and sql_mode.
@@ -1079,7 +1185,10 @@ mod tests {
              OR CAST(`score` AS CHAR) LIKE ? ESCAPE '!')"
         );
         let pattern = Value::Bytes(b"%50!%%".to_vec());
-        assert_eq!(built.params, vec![pattern.clone(), pattern.clone(), pattern]);
+        assert_eq!(
+            built.params,
+            vec![pattern.clone(), pattern.clone(), pattern]
+        );
     }
 
     #[test]
@@ -1184,9 +1293,7 @@ mod tests {
             Some("5%  "),
             25,
         );
-        assert!(lite
-            .sql
-            .contains("\"score\" LIKE ? ESCAPE '!'"));
+        assert!(lite.sql.contains("\"score\" LIKE ? ESCAPE '!'"));
         assert_eq!(lite.params, vec![Value::Bytes(b"%5!%%".to_vec())]);
 
         // Blank terms behave like no search at all.

@@ -53,7 +53,11 @@ pub fn format_float(v: f64) -> String {
     } else if v.is_nan() {
         "NaN".into()
     } else {
-        if v > 0.0 { "+Inf".into() } else { "-Inf".into() }
+        if v > 0.0 {
+            "+Inf".into()
+        } else {
+            "-Inf".into()
+        }
     }
 }
 
@@ -65,8 +69,13 @@ fn json_value(value: &RowValue) -> String {
         RowValue::UInt(v) => v.to_string(),
         RowValue::Float(v) if v.is_finite() => v.to_string(),
         RowValue::Float(_) => "null".into(),
-        RowValue::Bytes(b) => serde_json::to_string(&bytes_hex(b)).unwrap_or_else(|_| "\"\"".into()),
-        other @ (RowValue::Str(_) | RowValue::Date(_) | RowValue::Time(_) | RowValue::Datetime(_)) => {
+        RowValue::Bytes(b) => {
+            serde_json::to_string(&bytes_hex(b)).unwrap_or_else(|_| "\"\"".into())
+        }
+        other @ (RowValue::Str(_)
+        | RowValue::Date(_)
+        | RowValue::Time(_)
+        | RowValue::Datetime(_)) => {
             serde_json::to_string(&cell_text(other, "")).unwrap_or_else(|_| "\"\"".into())
         }
     }
@@ -149,11 +158,7 @@ fn sql_quote_string_plain(s: &str) -> String {
 /// [`sql_literal`] per engine family. PostgreSQL renders bytea as
 /// `decode('…','hex')`; SQLite as `X'…'`; MySQL keeps its historical
 /// `_binary'…'` / `0x…` forms.
-pub fn sql_literal_for(
-    dialect: SqlDialect,
-    value: &RowValue,
-    hex_blobs: bool,
-) -> String {
+pub fn sql_literal_for(dialect: SqlDialect, value: &RowValue, hex_blobs: bool) -> String {
     match dialect {
         SqlDialect::Mysql => sql_literal(value, hex_blobs),
         _ => match value {
@@ -269,7 +274,13 @@ impl CsvFormatter {
             || text.contains('\r')
             || text.contains('\n');
         if needs_quoting {
-            write!(w, "{}{}{}", quote, text.replace(quote, &quote.to_string().repeat(2)), quote)
+            write!(
+                w,
+                "{}{}{}",
+                quote,
+                text.replace(quote, &quote.to_string().repeat(2)),
+                quote
+            )
         } else {
             w.write_all(text.as_bytes())
         }
@@ -326,7 +337,9 @@ pub struct TsvFormatter {
 
 impl TsvFormatter {
     pub fn new(null_text: impl Into<String>) -> Self {
-        Self { null_text: null_text.into() }
+        Self {
+            null_text: null_text.into(),
+        }
     }
 }
 
@@ -336,7 +349,14 @@ fn tsv_clean(text: &str) -> String {
 
 impl RowFormatter for TsvFormatter {
     fn begin(&mut self, w: &mut dyn io::Write, cols: &[String]) -> io::Result<()> {
-        writeln!(w, "{}", cols.iter().map(|c| tsv_clean(c)).collect::<Vec<_>>().join("\t"))
+        writeln!(
+            w,
+            "{}",
+            cols.iter()
+                .map(|c| tsv_clean(c))
+                .collect::<Vec<_>>()
+                .join("\t")
+        )
     }
 
     fn row(
@@ -412,7 +432,9 @@ pub struct XmlFormatter {
 
 impl XmlFormatter {
     pub fn new(statement: impl Into<String>) -> Self {
-        Self { statement: statement.into() }
+        Self {
+            statement: statement.into(),
+        }
     }
 }
 
@@ -436,7 +458,11 @@ impl RowFormatter for XmlFormatter {
         writeln!(w, "  <row>")?;
         for (col, value) in cols.iter().zip(values.iter()) {
             match value {
-                RowValue::Null => writeln!(w, r#"    <field name="{}" xsi:nil="true" />"#, xml_escape(col))?,
+                RowValue::Null => writeln!(
+                    w,
+                    r#"    <field name="{}" xsi:nil="true" />"#,
+                    xml_escape(col)
+                )?,
                 v => writeln!(
                     w,
                     r#"    <field name="{}">{}</field>"#,
@@ -513,7 +539,9 @@ pub struct MarkdownFormatter {
 
 impl MarkdownFormatter {
     pub fn new(null_text: impl Into<String>) -> Self {
-        Self { null_text: null_text.into() }
+        Self {
+            null_text: null_text.into(),
+        }
     }
 }
 
@@ -526,12 +554,18 @@ impl RowFormatter for MarkdownFormatter {
         writeln!(
             w,
             "| {} |",
-            cols.iter().map(|c| md_cell(c)).collect::<Vec<_>>().join(" | ")
+            cols.iter()
+                .map(|c| md_cell(c))
+                .collect::<Vec<_>>()
+                .join(" | ")
         )?;
         writeln!(
             w,
             "| {} |",
-            cols.iter().map(|_| "---".to_string()).collect::<Vec<_>>().join(" | ")
+            cols.iter()
+                .map(|_| "---".to_string())
+                .collect::<Vec<_>>()
+                .join(" | ")
         )
     }
 
@@ -568,7 +602,9 @@ pub struct TextileFormatter {
 
 impl TextileFormatter {
     pub fn new(null_text: impl Into<String>) -> Self {
-        Self { null_text: null_text.into() }
+        Self {
+            null_text: null_text.into(),
+        }
     }
 }
 
@@ -612,7 +648,9 @@ pub struct LatexFormatter {
 
 impl LatexFormatter {
     pub fn new(null_text: impl Into<String>) -> Self {
-        Self { null_text: null_text.into() }
+        Self {
+            null_text: null_text.into(),
+        }
     }
 }
 
@@ -624,7 +662,10 @@ impl RowFormatter for LatexFormatter {
         writeln!(
             w,
             r"{} \\ \hline",
-            cols.iter().map(|c| latex_escape(c)).collect::<Vec<_>>().join(" & ")
+            cols.iter()
+                .map(|c| latex_escape(c))
+                .collect::<Vec<_>>()
+                .join(" & ")
         )
     }
 
@@ -663,7 +704,9 @@ pub struct PhpFormatter {
 
 impl PhpFormatter {
     pub fn new(var_name: impl Into<String>) -> Self {
-        Self { var_name: var_name.into() }
+        Self {
+            var_name: var_name.into(),
+        }
     }
 
     fn php_scalar(value: &RowValue) -> String {
@@ -674,7 +717,10 @@ impl PhpFormatter {
             RowValue::Float(v) if v.is_finite() => format!("{v}"),
             RowValue::Float(_) => "null".into(),
             RowValue::Bytes(b) => format!("'{}'", bytes_hex(b)),
-            other @ (RowValue::Str(_) | RowValue::Date(_) | RowValue::Time(_) | RowValue::Datetime(_)) => {
+            other @ (RowValue::Str(_)
+            | RowValue::Date(_)
+            | RowValue::Time(_)
+            | RowValue::Datetime(_)) => {
                 let text = cell_text(other, "");
                 format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
             }
@@ -777,7 +823,14 @@ impl RowFormatter for SqlInsertsFormatter {
         } else {
             String::new()
         };
-        writeln!(w, "{} {}{} VALUES ({});", self.verb(), self.table_q, column_list, literals)
+        writeln!(
+            w,
+            "{} {}{} VALUES ({});",
+            self.verb(),
+            self.table_q,
+            column_list,
+            literals
+        )
     }
 
     fn finish(&mut self, _w: &mut dyn io::Write, _total: usize) -> io::Result<()> {
@@ -799,7 +852,10 @@ pub struct SqlReplacesFormatter {
 
 impl SqlReplacesFormatter {
     pub fn new(table_q: impl Into<String>, hex_blobs: bool) -> Self {
-        Self { table_q: table_q.into(), hex_blobs }
+        Self {
+            table_q: table_q.into(),
+            hex_blobs,
+        }
     }
 }
 
@@ -825,7 +881,11 @@ impl RowFormatter for SqlReplacesFormatter {
             .map(|c| crate::connections::quote_ident(c))
             .collect::<Vec<_>>()
             .join(", ");
-        writeln!(w, "REPLACE INTO {} ({}) VALUES ({});", self.table_q, column_list, literals)
+        writeln!(
+            w,
+            "REPLACE INTO {} ({}) VALUES ({});",
+            self.table_q, column_list, literals
+        )
     }
 
     fn finish(&mut self, _w: &mut dyn io::Write, _total: usize) -> io::Result<()> {
@@ -845,7 +905,11 @@ pub struct SqlUpdatesFormatter {
 
 impl SqlUpdatesFormatter {
     pub fn new(table_q: impl Into<String>, pk_columns: Vec<String>, hex_blobs: bool) -> Self {
-        Self { table_q: table_q.into(), pk_columns, hex_blobs }
+        Self {
+            table_q: table_q.into(),
+            pk_columns,
+            hex_blobs,
+        }
     }
 }
 
@@ -917,9 +981,12 @@ pub fn make_formatter(
         ExportFormat::Latex => Box::new(LatexFormatter::new(String::new())),
         ExportFormat::Php => Box::new(PhpFormatter::new("data")),
         ExportFormat::Textile => Box::new(TextileFormatter::new(String::new())),
-        ExportFormat::SqlInserts => {
-            Box::new(SqlInsertsFormatter::new(table_q, insert_ignore, true, hex_blobs))
-        }
+        ExportFormat::SqlInserts => Box::new(SqlInsertsFormatter::new(
+            table_q,
+            insert_ignore,
+            true,
+            hex_blobs,
+        )),
         ExportFormat::SqlReplaces => Box::new(SqlReplacesFormatter::new(table_q, hex_blobs)),
         ExportFormat::SqlUpdates => Box::new(SqlUpdatesFormatter::new(
             table_q,
@@ -1023,7 +1090,9 @@ mod tests {
     #[test]
     fn xml_uses_heidi_style_resultset() {
         let out = render(ExportFormat::Xml);
-        assert!(out.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<resultset statement=\"SELECT 1\""));
+        assert!(out.starts_with(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<resultset statement=\"SELECT 1\""
+        ));
         assert!(out.contains(r#"<field name="id">1</field>"#));
         assert!(out.contains(r#"<field name="score" xsi:nil="true" />"#));
         assert!(out.trim_end().ends_with("</resultset>"));
@@ -1044,10 +1113,7 @@ mod tests {
     #[test]
     fn markdown_pipe_table_escapes_pipes() {
         let out = render(ExportFormat::Markdown);
-        assert_eq!(
-            out.lines().next().unwrap(),
-            "| id | name | score |"
-        );
+        assert_eq!(out.lines().next().unwrap(), "| id | name | score |");
         assert_eq!(out.lines().nth(1).unwrap(), "| --- | --- | --- |");
         assert!(out.contains("| NULL |"));
     }
@@ -1078,9 +1144,9 @@ mod tests {
     #[test]
     fn sql_inserts_quote_literals() {
         let out = render(ExportFormat::SqlInserts);
-        assert!(out.contains(
-            "INSERT INTO `d`.`t` (`id`, `name`, `score`) VALUES (1, 'plain', NULL);"
-        ));
+        assert!(
+            out.contains("INSERT INTO `d`.`t` (`id`, `name`, `score`) VALUES (1, 'plain', NULL);")
+        );
         assert!(out.contains("(2, 'quo''te,"));
         // Blobs render as _binary literals by default.
         assert!(out.contains("_binary'"));
@@ -1098,9 +1164,8 @@ mod tests {
         }
         fmt.finish(&mut out, rows.len()).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains(
-            "REPLACE INTO `d`.`t` (`id`, `name`, `score`) VALUES (1, 'plain', NULL);"
-        ));
+        assert!(text
+            .contains("REPLACE INTO `d`.`t` (`id`, `name`, `score`) VALUES (1, 'plain', NULL);"));
         assert!(!text.contains("INSERT"));
     }
 
@@ -1108,8 +1173,16 @@ mod tests {
     fn sql_updates_split_set_and_where() {
         let cols = vec!["id".to_string(), "name".to_string(), "score".to_string()];
         let rows = [
-            vec![RowValue::Int(1), RowValue::Str("plain".into()), RowValue::Null],
-            vec![RowValue::UInt(2), RowValue::Str("quo'te".into()), RowValue::Float(1.5)],
+            vec![
+                RowValue::Int(1),
+                RowValue::Str("plain".into()),
+                RowValue::Null,
+            ],
+            vec![
+                RowValue::UInt(2),
+                RowValue::Str("quo'te".into()),
+                RowValue::Float(1.5),
+            ],
         ];
         let mut out: Vec<u8> = Vec::new();
         let mut fmt = SqlUpdatesFormatter::new("`d`.`t`", vec!["id".into()], false);
@@ -1197,9 +1270,15 @@ mod tests {
     fn sql_literal_string_escaping() {
         assert_eq!(sql_literal(&RowValue::Str("it's".into()), false), "'it''s'");
         // Backslashes double so dumps survive default SQL_MODE.
-        assert_eq!(sql_literal(&RowValue::Str("a\\b".into()), false), "'a\\\\b'");
+        assert_eq!(
+            sql_literal(&RowValue::Str("a\\b".into()), false),
+            "'a\\\\b'"
+        );
         // Newlines stay literal inside the quoted string.
-        assert_eq!(sql_literal(&RowValue::Str("l1\nl2".into()), false), "'l1\nl2'");
+        assert_eq!(
+            sql_literal(&RowValue::Str("l1\nl2".into()), false),
+            "'l1\nl2'"
+        );
     }
 
     #[test]
@@ -1242,11 +1321,11 @@ mod tests {
             sql_literal(&RowValue::UInt(u64::MAX), false),
             "18446744073709551615"
         );
-        assert_eq!(sql_literal(&RowValue::Int(i64::MIN), false), "-9223372036854775808");
         assert_eq!(
-            sql_literal(&RowValue::Float(f64::INFINITY), true),
-            "NULL"
+            sql_literal(&RowValue::Int(i64::MIN), false),
+            "-9223372036854775808"
         );
+        assert_eq!(sql_literal(&RowValue::Float(f64::INFINITY), true), "NULL");
         assert_eq!(sql_literal(&RowValue::Float(-0.5), false), "-0.5");
     }
 
@@ -1270,7 +1349,11 @@ mod tests {
 
     #[test]
     fn csv_config_honors_custom_delimiter() {
-        let cfg = CsvConfig { delimiter: ';', quote: '\'', null_text: "\\N".into() };
+        let cfg = CsvConfig {
+            delimiter: ';',
+            quote: '\'',
+            null_text: "\\N".into(),
+        };
         let mut out: Vec<u8> = Vec::new();
         let cols = vec!["a".to_string(), "b".to_string()];
         let mut fmt = CsvFormatter::new(cfg);

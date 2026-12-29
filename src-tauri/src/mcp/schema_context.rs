@@ -30,7 +30,10 @@ fn fk_index(fks: &[ForeignKeyMeta]) -> std::collections::HashMap<String, String>
         for (i, col) in fk.columns.iter().enumerate() {
             let ref_col = fk.ref_columns.get(i).or_else(|| fk.ref_columns.first());
             if let Some(ref_col) = ref_col {
-                index.insert(format!("{owner}.{col}"), format!("{}({})", fk.ref_table, ref_col));
+                index.insert(
+                    format!("{owner}.{col}"),
+                    format!("{}({})", fk.ref_table, ref_col),
+                );
             }
         }
     }
@@ -172,24 +175,37 @@ mod tests {
             "shop",
             "mysql",
             &[
-                TableSchemaData { table: "orders".into(), columns: vec![col("user_id", "int")] },
-                TableSchemaData { table: "users".into(), columns: vec![col("id", "int")] },
+                TableSchemaData {
+                    table: "orders".into(),
+                    columns: vec![col("user_id", "int")],
+                },
+                TableSchemaData {
+                    table: "users".into(),
+                    columns: vec![col("id", "int")],
+                },
             ],
             &[fk("orders", "user_id", "users", "id")],
         );
-        assert!(text.contains("user_id int NOT NULL REFERENCES users(id),"), "{text}");
+        assert!(
+            text.contains("user_id int NOT NULL REFERENCES users(id),"),
+            "{text}"
+        );
     }
 
     #[test]
     fn truncates_oversized_schemas() {
         let mut tables = vec![TableSchemaData {
             table: "huge".into(),
-            columns: (0..30).map(|i| col(&format!("c{i}"), "varchar(2000)")).collect(),
+            columns: (0..30)
+                .map(|i| col(&format!("c{i}"), "varchar(2000)"))
+                .collect(),
         }];
         for i in 0..40 {
             tables.push(TableSchemaData {
                 table: format!("filler_{i}"),
-                columns: (0..60).map(|c| col(&format!("c{c}"), "varchar(2000)")).collect(),
+                columns: (0..60)
+                    .map(|c| col(&format!("c{c}"), "varchar(2000)"))
+                    .collect(),
             });
         }
         let text = build_schema_context("db", "mysql", &tables, &[]);

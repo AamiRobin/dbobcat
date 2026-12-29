@@ -52,10 +52,19 @@ const CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const KNOWN_HOSTS_FILE: &str = "known_hosts";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "method")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "method"
+)]
 pub enum SshAuth {
-    Password { password: String },
-    Key { key_path: String, passphrase: Option<String> },
+    Password {
+        password: String,
+    },
+    Key {
+        key_path: String,
+        passphrase: Option<String>,
+    },
 }
 
 /// Everything needed to establish one tunnel. Mirrors `SshConfig` in
@@ -111,10 +120,18 @@ impl SshTunnelManager {
     }
 
     /// Establish an SSH session and start listening for local connections.
-    pub async fn open(&self, config: SshTunnelConfig, target_host: &str, target_port: u16) -> Result<TunnelInfo> {
-        tokio::time::timeout(OPEN_TIMEOUT, self.open_inner(config, target_host, target_port))
-            .await
-            .map_err(|_| AppError::Ssh("SSH connection timed out".into()))?
+    pub async fn open(
+        &self,
+        config: SshTunnelConfig,
+        target_host: &str,
+        target_port: u16,
+    ) -> Result<TunnelInfo> {
+        tokio::time::timeout(
+            OPEN_TIMEOUT,
+            self.open_inner(config, target_host, target_port),
+        )
+        .await
+        .map_err(|_| AppError::Ssh("SSH connection timed out".into()))?
     }
 
     async fn open_inner(
@@ -132,10 +149,13 @@ impl SshTunnelManager {
             ..client::Config::default()
         });
 
-        let mut session =
-            client::connect(client_config, ssh_addr.as_str(), TunnelClient::new(config.host.clone(), config.port))
-                .await
-                .map_err(|e| AppError::Ssh(format!("cannot reach SSH server {ssh_addr}: {e}")))?;
+        let mut session = client::connect(
+            client_config,
+            ssh_addr.as_str(),
+            TunnelClient::new(config.host.clone(), config.port),
+        )
+        .await
+        .map_err(|e| AppError::Ssh(format!("cannot reach SSH server {ssh_addr}: {e}")))?;
 
         authenticate(&mut session, &config).await?;
 
@@ -152,10 +172,7 @@ impl SshTunnelManager {
         });
 
         let mut tunnels = self.inner.tunnels.lock().await;
-        let tunnel_id = self
-            .inner
-            .next_tunnel_id
-            .fetch_add(1, Ordering::Relaxed);
+        let tunnel_id = self.inner.next_tunnel_id.fetch_add(1, Ordering::Relaxed);
         tunnels.insert(
             tunnel_id,
             TunnelHandle {
@@ -281,17 +298,16 @@ async fn accept_loop(
 
             // Network round-trip happens OUTSIDE the slot lock so other
             // local connections proceed concurrently.
-            let opened =
-                tokio::time::timeout(
-                    CHANNEL_OPEN_TIMEOUT,
-                    handle.channel_open_direct_tcpip(
-                        target_host.as_str(),
-                        u32::from(target_port),
-                        peer.ip().to_string(),
-                        u32::from(peer.port()),
-                    ),
-                )
-                .await;
+            let opened = tokio::time::timeout(
+                CHANNEL_OPEN_TIMEOUT,
+                handle.channel_open_direct_tcpip(
+                    target_host.as_str(),
+                    u32::from(target_port),
+                    peer.ip().to_string(),
+                    u32::from(peer.port()),
+                ),
+            )
+            .await;
 
             // Always put the handle back, then close the gap with `close()`:
             // if teardown observed the empty slot and skipped disconnecting,
@@ -410,7 +426,13 @@ impl KnownHostsStore {
     ///
     /// Known and matching, or first contact (recorded atomically) → `Ok`;
     /// a different key than recorded → `Err` (fail closed).
-    fn verify_or_record(&self, host: &str, port: u16, key_type: &str, fingerprint: &str) -> Result<()> {
+    fn verify_or_record(
+        &self,
+        host: &str,
+        port: u16,
+        key_type: &str,
+        fingerprint: &str,
+    ) -> Result<()> {
         let host_port = format!("{host}:{port}");
         // Hold the process-global lock across the whole read-modify-write:
         // stores are built per handshake, so only this lock prevents two
@@ -499,7 +521,10 @@ async fn authenticate(session: &mut Handle<TunnelClient>, config: &SshTunnelConf
             .authenticate_password(config.user.as_str(), password.as_str())
             .await
             .map_err(|e| AppError::Ssh(format!("SSH auth error: {e}")))?,
-        SshAuth::Key { key_path, passphrase } => {
+        SshAuth::Key {
+            key_path,
+            passphrase,
+        } => {
             let key = load_secret_key(key_path, passphrase.as_deref())
                 .map_err(|e| AppError::Ssh(format!("cannot load private key '{key_path}': {e}")))?;
             session
@@ -527,10 +552,8 @@ mod tests {
 
     /// Unique temp dir per test invocation so parallel tests don't clash.
     fn temp_store(tag: &str) -> KnownHostsStore {
-        let dir = std::env::temp_dir().join(format!(
-            "dbobcat-known-hosts-{}-{tag}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("dbobcat-known-hosts-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         KnownHostsStore::new(dir.join("known_hosts"))
     }
@@ -622,15 +645,23 @@ db.internal:2222 rsa-sha2-512 SHA256:def
     #[test]
     fn hosts_and_ports_are_isolated() {
         let store = temp_store("isolation");
-        store.verify_or_record("a.example.com", 22, ED25519, FP_A).unwrap();
-        store.verify_or_record("b.example.com", 22, ED25519, FP_B).unwrap();
+        store
+            .verify_or_record("a.example.com", 22, ED25519, FP_A)
+            .unwrap();
+        store
+            .verify_or_record("b.example.com", 22, ED25519, FP_B)
+            .unwrap();
         store
             .verify_or_record("a.example.com", 2222, ED25519, FP_B)
             .unwrap();
 
         // Each host:port still validates against its own entry.
-        store.verify_or_record("a.example.com", 22, ED25519, FP_A).unwrap();
-        store.verify_or_record("b.example.com", 22, ED25519, FP_B).unwrap();
+        store
+            .verify_or_record("a.example.com", 22, ED25519, FP_A)
+            .unwrap();
+        store
+            .verify_or_record("b.example.com", 22, ED25519, FP_B)
+            .unwrap();
         store
             .verify_or_record("a.example.com", 2222, ED25519, FP_B)
             .unwrap();
@@ -650,16 +681,16 @@ db.internal:2222 rsa-sha2-512 SHA256:def
         .unwrap();
 
         // Unrelated entry does not block a new host...
-        store.verify_or_record("new.host", 22, ED25519, FP_A).unwrap();
+        store
+            .verify_or_record("new.host", 22, ED25519, FP_A)
+            .unwrap();
         // ...and the pre-existing entry is preserved and enforced.
         store
             .verify_or_record("other.host", 22, "ssh-dsa", "SHA256:zzz")
             .unwrap();
-        assert!(
-            store
-                .verify_or_record("other.host", 22, "ssh-dsa", FP_A)
-                .is_err()
-        );
+        assert!(store
+            .verify_or_record("other.host", 22, "ssh-dsa", FP_A)
+            .is_err());
 
         let raw = fs::read_to_string(&store.path).unwrap();
         assert!(raw.contains("other.host:22 ssh-dsa SHA256:zzz"));

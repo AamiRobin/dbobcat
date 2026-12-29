@@ -53,6 +53,7 @@ import {
   defaultSqlDumpOptions,
   fileDestination,
   formatFilters,
+  pickFolder,
   pickSavePath,
 } from "@/lib/export-queries";
 import { onBackendEvent, ipc } from "@/lib/ipc";
@@ -324,6 +325,12 @@ function ExportDialogInner({
   }
 
   async function browse() {
+    // Per-object dumps write into a directory — pick one directly.
+    if (request.kind === "dump" && dump.perTableFiles) {
+      const chosen = await pickFolder();
+      if (chosen) setPath(chosen);
+      return;
+    }
     const stem = suggestedFileName();
     // Database dumps are always SQL — the format cards don't apply to them.
     const effectiveFormat: ExportFormat = request.kind === "dump" ? "sql_inserts" : format;
@@ -795,7 +802,10 @@ function ExportDialogInner({
                   Browse…
                 </Button>
                 <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-                  {path ?? "no file chosen"}
+                  {path ??
+                    (request.kind === "dump" && dump.perTableFiles
+                      ? "no directory chosen"
+                      : "no file chosen")}
                 </span>
                 <label
                   className="ml-auto flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
@@ -808,10 +818,35 @@ function ExportDialogInner({
                   <Checkbox
                     checked={gzip && !xlsxFileOnly}
                     disabled={xlsxFileOnly}
-                    onCheckedChange={(v) => setGzip(v === true)}
+                    onCheckedChange={(v) => {
+                      setGzip(v === true);
+                      // Per-object files cannot be gzipped; a staged
+                      // per-object choice must not survive behind a disabled
+                      // checkbox (the backend would reject the destination).
+                      if (v === true) setDump({ ...dump, perTableFiles: false });
+                    }}
                   />
                   gzip .gz
                 </label>
+                {request.kind === "dump" && (
+                  <label
+                    className="ml-auto flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
+                    title={
+                      gzip
+                        ? "Per-object files cannot be gzipped — the chosen path is a directory"
+                        : "One file per object under <directory>/<database>/"
+                    }
+                  >
+                    <Checkbox
+                      checked={dump.perTableFiles && !gzip}
+                      disabled={gzip}
+                      onCheckedChange={(v) =>
+                        setDump({ ...dump, perTableFiles: v === true })
+                      }
+                    />
+                    per-object files
+                  </label>
+                )}
               </span>
             </div>
 

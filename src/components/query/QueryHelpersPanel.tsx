@@ -46,7 +46,7 @@ import type { SqlDialect } from "@/types/ipc";
 interface QueryHelpersPanelProps {
   connId: number;
   dialect: SqlDialect;
-  /** Current completion database (shared with the toolbar picker). */
+  /** Session default database (shared with the toolbar picker). */
   db: string | null;
   databases: { name: string }[];
   onDbChange: (db: string) => void;

@@ -7,6 +7,7 @@ import type {
   GrantDetail,
   GrantRequest,
   ProcessInfo,
+  RoleGrantRequest,
   ServerVariable,
   StatusVariable,
   UserMeta,
@@ -66,6 +67,21 @@ export function grantRevoke(connId: number, req: GrantRequest): Promise<void> {
   return ipc<void>("user_grant_revoke", { connId, req });
 }
 
+/** Grant or revoke one role to/from one account (HeidiSQL roles editor). */
+export function grantRole(connId: number, req: RoleGrantRequest): Promise<void> {
+  return ipc<void>("user_grant_role", { connId, req });
+}
+
+/** Set or clear the account's default role (MySQL/MariaDB). */
+export function setDefaultRole(
+  connId: number,
+  user: string,
+  host: string | null,
+  role: string | null,
+): Promise<void> {
+  return ipc<void>("user_set_default_role", { connId, user, host, role });
+}
+
 // ---------------------------------------------------------------------------
 // Processes / variables / status
 // ---------------------------------------------------------------------------
@@ -86,13 +102,18 @@ export async function fetchVariables(connId: number): Promise<ServerVariable[]> 
   return ipc<ServerVariable[]>("variables_list", { connId });
 }
 
-/** Apply `SET GLOBAL name = value` (MySQL/MariaDB). */
+/**
+ * Apply `SET [GLOBAL|SESSION] name = value` (MySQL/MariaDB) — HeidiSQL's
+ * variable-editor scope choice. Session scope only affects this app's
+ * connection.
+ */
 export async function setServerVariable(
   connId: number,
   name: string,
   value: string,
+  scope: "global" | "session" = "global",
 ): Promise<void> {
-  return ipc<void>("server_set_variable", { connId, name, value });
+  return ipc<void>("server_set_variable", { connId, name, value, scope });
 }
 
 export async function fetchStatus(connId: number): Promise<StatusVariable[]> {

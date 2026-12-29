@@ -100,12 +100,22 @@ impl ExportFormat {
 
 /// Where the generated output lands.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum ExportDestination {
-    File { path: String, gzip: bool },
+    File {
+        path: String,
+        gzip: bool,
+    },
     Clipboard,
     /// Run the generated INSERTs against another open connection.
-    Server { conn_id: u32, db: String },
+    Server {
+        conn_id: u32,
+        db: String,
+    },
 }
 
 /// Summary returned to the frontend after a finished (or cancelled) export.
@@ -320,7 +330,10 @@ impl ExportOutput {
                 })?;
                 let buffered = std::io::BufWriter::with_capacity(64 * 1024, file);
                 let inner = if *gzip {
-                    SinkInner::Gzip(Box::new(GzEncoder::new(buffered, flate2::Compression::default())))
+                    SinkInner::Gzip(Box::new(GzEncoder::new(
+                        buffered,
+                        flate2::Compression::default(),
+                    )))
                 } else {
                     SinkInner::File(buffered)
                 };
@@ -330,18 +343,37 @@ impl ExportOutput {
                 ))
             }
             ExportDestination::Clipboard => Ok(ExportOutput::Writer(
-                Box::new(CountingWriter { inner: SinkInner::Memory(Vec::new()), bytes: 0 }),
+                Box::new(CountingWriter {
+                    inner: SinkInner::Memory(Vec::new()),
+                    bytes: 0,
+                }),
                 dest.clone(),
             )),
-            ExportDestination::Server { conn_id, .. } => {
-                Ok(ExportOutput::ServerStatements(StatementBuffer::default(), *conn_id))
-            }
+            ExportDestination::Server { conn_id, .. } => Ok(ExportOutput::ServerStatements(
+                StatementBuffer::default(),
+                *conn_id,
+            )),
         }
     }
 
     pub fn write_str(&mut self, text: &str) -> Result<()> {
         IoWrite::write_all(writer_of(self), text.as_bytes())?;
         Ok(())
+    }
+
+    /// Flush and close a file-backed output synchronously (no clipboard /
+    /// server handling). Used by the per-object dump writer, which switches
+    /// files between objects. Returns bytes written so far.
+    pub fn close_file(&mut self) -> Result<u64> {
+        match self {
+            ExportOutput::Writer(w, ExportDestination::File { .. }) => {
+                IoWrite::flush(&mut **w)?;
+                Ok(w.bytes)
+            }
+            _ => Err(AppError::Db(
+                "internal: per-object dump requires a file destination".into(),
+            )),
+        }
     }
 
     pub fn bytes_so_far(&self) -> u64 {
@@ -369,8 +401,7 @@ impl ExportOutput {
                     // Swap the buffer out so it can be moved into the
                     // clipboard writer while the counting wrapper stays
                     // intact for dropping.
-                    let taken =
-                        std::mem::replace(&mut w.inner, SinkInner::Memory(Vec::new()));
+                    let taken = std::mem::replace(&mut w.inner, SinkInner::Memory(Vec::new()));
                     let SinkInner::Memory(buf) = taken else {
                         unreachable!("clipboard sink is memory-backed")
                     };
@@ -441,7 +472,12 @@ pub struct ProgressReporter<'a> {
 
 impl<'a> ProgressReporter<'a> {
     pub fn new(app: &'a AppHandle, id: u32, total_tables: usize) -> Self {
-        Self { app, id, total_tables, last_emit: Instant::now() - PROGRESS_MIN_INTERVAL }
+        Self {
+            app,
+            id,
+            total_tables,
+            last_emit: Instant::now() - PROGRESS_MIN_INTERVAL,
+        }
     }
 
     pub fn emit_now(&self, phase: &str, table: Option<&str>, rows_done: u64, bytes: u64) {
@@ -500,10 +536,14 @@ pub async fn stream_rows(
         tokio::sync::mpsc::channel::<crate::error::Result<RowsChunk>>(CHANNEL_CAPACITY);
     match source {
         RowSource::Table { db, table } => {
-            manager.stream_table_rows(conn_id, db, table, chunk_size, tx).await?
+            manager
+                .stream_table_rows(conn_id, db, table, chunk_size, tx)
+                .await?
         }
         RowSource::Sql(sql) => {
-            manager.stream_query_rows(conn_id, sql.clone(), chunk_size, tx).await?
+            manager
+                .stream_query_rows(conn_id, sql.clone(), chunk_size, tx)
+                .await?
         }
     }
 
@@ -536,7 +576,10 @@ pub async fn stream_rows(
         }
     }
 
-    Ok(StreamStats { rows: rows_total, cancelled })
+    Ok(StreamStats {
+        rows: rows_total,
+        cancelled,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -557,8 +600,16 @@ pub struct GridExportOptions {
 impl GridExportOptions {
     fn csv_config(&self) -> CsvConfig {
         CsvConfig {
-            delimiter: self.delimiter.as_deref().and_then(|d| d.chars().next()).unwrap_or(','),
-            quote: self.quote.as_deref().and_then(|q| q.chars().next()).unwrap_or('"'),
+            delimiter: self
+                .delimiter
+                .as_deref()
+                .and_then(|d| d.chars().next())
+                .unwrap_or(','),
+            quote: self
+                .quote
+                .as_deref()
+                .and_then(|q| q.chars().next())
+                .unwrap_or('"'),
             null_text: self.null_text.clone().unwrap_or_default(),
         }
     }
@@ -583,7 +634,8 @@ pub async fn export_grid(
     let started = Instant::now();
     let (id, cancel) = begin_export();
 
-    if matches!(destination, ExportDestination::Server { .. }) && format != ExportFormat::SqlInserts {
+    if matches!(destination, ExportDestination::Server { .. }) && format != ExportFormat::SqlInserts
+    {
         end_export(id);
         return Err(AppError::Db(
             "server-to-server export only supports the SQL INSERTS format".into(),
@@ -592,11 +644,23 @@ pub async fn export_grid(
     // XLSX is a binary ZIP: clipboard text and server statements don't apply.
     if format == ExportFormat::Xlsx && !matches!(destination, ExportDestination::File { .. }) {
         end_export(id);
-        return Err(AppError::Db("XLSX export supports file destinations only".into()));
+        return Err(AppError::Db(
+            "XLSX export supports file destinations only".into(),
+        ));
     }
     if format == ExportFormat::Xlsx {
         let result = run_grid_xlsx_inner(
-            app, manager, conn_id, db, table, sql, selection, &destination, overwrite, id, &cancel,
+            app,
+            manager,
+            conn_id,
+            db,
+            table,
+            sql,
+            selection,
+            &destination,
+            overwrite,
+            id,
+            &cancel,
             started,
         )
         .await;
@@ -605,8 +669,20 @@ pub async fn export_grid(
     }
 
     let result = run_grid_inner(
-        app, manager, conn_id, db, table, sql, selection, format, &destination, &options,
-        overwrite, id, &cancel, started,
+        app,
+        manager,
+        conn_id,
+        db,
+        table,
+        sql,
+        selection,
+        format,
+        &destination,
+        &options,
+        overwrite,
+        id,
+        &cancel,
+        started,
     )
     .await;
 
@@ -652,7 +728,10 @@ async fn run_grid_inner(
     let table_name = table.clone().unwrap_or_else(|| "result".to_string());
     let table_q = quote_qualified(&[&target_db, &table_name]);
     let statement = sql.clone().unwrap_or_else(|| {
-        format!("SELECT * FROM {}", quote_qualified(&[&target_db, &table_name]))
+        format!(
+            "SELECT * FROM {}",
+            quote_qualified(&[&target_db, &table_name])
+        )
     });
 
     let mut output = ExportOutput::open(destination, overwrite)?;
@@ -676,13 +755,25 @@ async fn run_grid_inner(
             fmt.row(writer_of(&mut output), &cols, idx, row)?;
         }
         fmt.finish(writer_of(&mut output), sel_rows.len())?;
-        return close_out(output, sel_rows.len() as u64, started, destination, app, manager, cancel.is_cancelled(), id).await;
+        return close_out(
+            output,
+            sel_rows.len() as u64,
+            started,
+            destination,
+            app,
+            manager,
+            cancel.is_cancelled(),
+            id,
+        )
+        .await;
     }
 
     // Streaming export: exactly one of table / sql.
     let source = match (&table, &sql) {
         (Some(t), _) if !t.is_empty() => RowSource::Table {
-            db: db.clone().ok_or_else(|| AppError::Db("missing database for table export".into()))?,
+            db: db
+                .clone()
+                .ok_or_else(|| AppError::Db("missing database for table export".into()))?,
             table: t.clone(),
         },
         (_, Some(s)) if !s.is_empty() => RowSource::Sql(s.clone()),
@@ -699,14 +790,29 @@ async fn run_grid_inner(
     let mut state =
         GridFormatState::new(format, options.csv_config(), statement, table_q, pk_columns);
 
-    let stats = stream_rows(manager, conn_id, &source, 1000, cancel, |cols, rows, base| {
-        state.format_chunk(&mut output, cols, rows, base)
-    })
+    let stats = stream_rows(
+        manager,
+        conn_id,
+        &source,
+        1000,
+        cancel,
+        |cols, rows, base| state.format_chunk(&mut output, cols, rows, base),
+    )
     .await?;
 
     state.finish(&mut output)?;
 
-    close_out(output, stats.rows, started, destination, app, manager, stats.cancelled, id).await
+    close_out(
+        output,
+        stats.rows,
+        started,
+        destination,
+        app,
+        manager,
+        stats.cancelled,
+        id,
+    )
+    .await
 }
 
 /// XLSX grid export: streams rows into the OOXML writer with the same
@@ -729,7 +835,9 @@ async fn run_grid_xlsx_inner(
     started: Instant,
 ) -> Result<ExportResult> {
     let ExportDestination::File { path, .. } = destination else {
-        return Err(AppError::Db("XLSX export supports file destinations only".into()));
+        return Err(AppError::Db(
+            "XLSX export supports file destinations only".into(),
+        ));
     };
 
     // Same open semantics as ExportOutput::open: existing file without the
@@ -777,7 +885,8 @@ async fn run_grid_xlsx_inner(
         None => {
             let source = match (&table, &sql) {
                 (Some(t), _) if !t.is_empty() => RowSource::Table {
-                    db: db.clone()
+                    db: db
+                        .clone()
                         .ok_or_else(|| AppError::Db("missing database for table export".into()))?,
                     table: t.clone(),
                 },
@@ -867,10 +976,21 @@ impl GridFormatState {
         table_q: String,
         pk_columns: Vec<String>,
     ) -> Self {
-        Self { format, csv, statement, table_q, pk_columns, inner: None }
+        Self {
+            format,
+            csv,
+            statement,
+            table_q,
+            pk_columns,
+            inner: None,
+        }
     }
 
-    fn ensure_begun(&mut self, w: &mut dyn IoWrite, cols: &[ResultColumnMeta]) -> std::io::Result<()> {
+    fn ensure_begun(
+        &mut self,
+        w: &mut dyn IoWrite,
+        cols: &[ResultColumnMeta],
+    ) -> std::io::Result<()> {
         if self.inner.is_none() {
             let names: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
             let mut fmt = make_formatter(
@@ -924,9 +1044,7 @@ async fn close_out(
     cancelled: bool,
     id: u32,
 ) -> Result<ExportResult> {
-    let bytes = output
-        .finish(app, Some(manager), !cancelled)
-        .await?;
+    let bytes = output.finish(app, Some(manager), !cancelled).await?;
 
     let phase = if cancelled { "cancelled" } else { "done" };
     app.emit(
@@ -974,8 +1092,18 @@ pub async fn export_sql_dump(
     let started = Instant::now();
     let (id, cancel) = begin_export();
 
-    let result =
-        run_dump_inner(app, manager, conn_id, &options, &destination, overwrite, id, &cancel, started).await;
+    let result = run_dump_inner(
+        app,
+        manager,
+        conn_id,
+        &options,
+        &destination,
+        overwrite,
+        id,
+        &cancel,
+        started,
+    )
+    .await;
 
     end_export(id);
     result
@@ -1022,19 +1150,26 @@ async fn run_dump_inner(
 
     let dialect = manager.server_info(conn_id).await?.dialect;
 
-    let mut output = ExportOutput::open(destination, overwrite)?;
+    let mut output = DumpWriter::open(destination, options.per_table_files, overwrite)?;
     let mut reporter = ProgressReporter::new(app, id, total_tables);
     let mut tables_seen = 0usize;
 
-    output.write_str(&sql_dump::dump_header("DBobcat", env!("CARGO_PKG_VERSION")))?;
-    output.write_str(sql_dump::session_setup_sql(dialect))?;
+    // Per-object mode writes the preamble into every object's file instead.
+    if !output.per_object() {
+        output.write_str(&sql_dump::dump_header("DBobcat", env!("CARGO_PKG_VERSION")))?;
+        output.write_str(sql_dump::session_setup_sql(dialect))?;
+    }
 
     'outer: for (db, tables) in &plan {
         if cancel.is_cancelled() {
             break;
         }
 
-        if options.create_db_header && !data_only_to_server && dialect == SqlDialect::Mysql {
+        if options.create_db_header
+            && !data_only_to_server
+            && dialect == SqlDialect::Mysql
+            && !output.per_object()
+        {
             if options.drop_database {
                 if let Some(drop_db) = sql_dump::drop_database_sql(db, dialect) {
                     output.write_str(&drop_db)?;
@@ -1049,10 +1184,16 @@ async fn run_dump_inner(
                 break 'outer;
             }
             tables_seen += 1;
+            output.start_object(db, table, options, dialect)?;
             let ddl = manager.get_table_ddl(conn_id, db, table).await?;
 
             if options.what != sql_dump::DumpWhat::Data && !data_only_to_server {
-                reporter.emit_now("structure", Some(table), tables_seen as u64, output.bytes_so_far());
+                reporter.emit_now(
+                    "structure",
+                    Some(table),
+                    tables_seen as u64,
+                    output.bytes_so_far(),
+                );
                 output.write_str(&sql_dump::structure_comment(
                     "Table structure",
                     &quote_qualified(&[db, table]),
@@ -1113,18 +1254,17 @@ async fn run_dump_inner(
                 let mode = options.data_statement;
                 // DELETE+INSERT pairs cannot live inside a VALUES batch.
                 let extended = options.extended_inserts && mode != DataStatement::DeleteInsert;
-                let mut batcher =
-                    sql_dump::InsertBatcher::new(
-                        &table_q,
-                        &columns,
-                        extended,
-                        options.complete_inserts || data_only_to_server,
-                        false,
-                        options.hex_blobs,
-                    )
-                    .with_dialect(dialect)
-                    .with_mode(mode)
-                    .with_batch_limits(options.batch_rows, options.max_insert_size_kb);
+                let mut batcher = sql_dump::InsertBatcher::new(
+                    &table_q,
+                    &columns,
+                    extended,
+                    options.complete_inserts || data_only_to_server,
+                    false,
+                    options.hex_blobs,
+                )
+                .with_dialect(dialect)
+                .with_mode(mode)
+                .with_batch_limits(options.batch_rows, options.max_insert_size_kb);
                 if mode == DataStatement::Replace && dialect == SqlDialect::Postgres {
                     batcher = batcher.with_pg_upsert(&pk_columns);
                 }
@@ -1137,7 +1277,10 @@ async fn run_dump_inner(
                 let stats = stream_rows(
                     manager,
                     conn_id,
-                    &RowSource::Table { db: db.clone(), table: table.clone() },
+                    &RowSource::Table {
+                        db: db.clone(),
+                        table: table.clone(),
+                    },
                     1000,
                     cancel,
                     |_cols, rows, _base| {
@@ -1179,7 +1322,12 @@ async fn run_dump_inner(
                             }
                         }
                         rows_done += rows.len() as u64;
-                        reporter.emit_throttled("data", Some(table), rows_done, output.bytes_so_far());
+                        reporter.emit_throttled(
+                            "data",
+                            Some(table),
+                            rows_done,
+                            output.bytes_so_far(),
+                        );
                         Ok(())
                     },
                 )
@@ -1216,18 +1364,25 @@ async fn run_dump_inner(
                 if cancel.is_cancelled() {
                     break 'outer;
                 }
-                reporter.emit_now("structure", Some(&view), tables_seen as u64, output.bytes_so_far());
+                reporter.emit_now(
+                    "structure",
+                    Some(&view),
+                    tables_seen as u64,
+                    output.bytes_so_far(),
+                );
+                output.start_object(db, &view, options, dialect)?;
                 output.write_str(&sql_dump::structure_comment(
                     "View structure",
                     &quote_qualified(&[db, &view]),
                 ))?;
                 if options.drop_add {
                     let view_drop = match dialect {
-                        SqlDialect::Mysql => format!(
-                            "DROP VIEW IF EXISTS {};\n",
-                            quote_qualified(&[db, &view])
-                        ),
-                        SqlDialect::Postgres => format!("DROP VIEW IF EXISTS \"{db}\".\"{view}\";\n"),
+                        SqlDialect::Mysql => {
+                            format!("DROP VIEW IF EXISTS {};\n", quote_qualified(&[db, &view]))
+                        }
+                        SqlDialect::Postgres => {
+                            format!("DROP VIEW IF EXISTS \"{db}\".\"{view}\";\n")
+                        }
                         SqlDialect::Sqlite => format!("DROP VIEW IF EXISTS \"{view}\";\n"),
                     };
                     output.write_str(&view_drop)?;
@@ -1239,16 +1394,31 @@ async fn run_dump_inner(
         }
 
         // ---- routines / triggers / events -------------------------------
+        // In per-object mode each becomes its own file, kind-prefixed so a
+        // routine sharing a table's name never collides on disk.
         if options.include_routines && !data_only_to_server {
             for routine in manager.list_routines(conn_id, db).await? {
                 if cancel.is_cancelled() {
                     break 'outer;
                 }
+                let prefix = match routine.kind {
+                    crate::connections::RoutineKind::Procedure => "procedure",
+                    crate::connections::RoutineKind::Function => "function",
+                };
+                output.start_object(db, &format!("{prefix}-{}", routine.name), options, dialect)?;
                 let ddl = manager
                     .get_routine_ddl(conn_id, db, &routine.name, routine.kind)
                     .await?
                     .create_sql;
-                write_object_block(&mut output, "Routine", db, &routine.name, &ddl, options.definer_strip, dialect)?;
+                write_object_block(
+                    &mut output,
+                    "Routine",
+                    db,
+                    &routine.name,
+                    &ddl,
+                    options.definer_strip,
+                    dialect,
+                )?;
             }
         }
         if options.include_triggers && !data_only_to_server {
@@ -1256,8 +1426,20 @@ async fn run_dump_inner(
                 if cancel.is_cancelled() {
                     break 'outer;
                 }
-                let ddl = manager.get_trigger_ddl(conn_id, db, &trigger.name).await?.create_sql;
-                write_object_block(&mut output, "Trigger", db, &trigger.name, &ddl, options.definer_strip, dialect)?;
+                output.start_object(db, &format!("trigger-{}", trigger.name), options, dialect)?;
+                let ddl = manager
+                    .get_trigger_ddl(conn_id, db, &trigger.name)
+                    .await?
+                    .create_sql;
+                write_object_block(
+                    &mut output,
+                    "Trigger",
+                    db,
+                    &trigger.name,
+                    &ddl,
+                    options.definer_strip,
+                    dialect,
+                )?;
             }
         }
         if options.include_events && !data_only_to_server {
@@ -1265,8 +1447,20 @@ async fn run_dump_inner(
                 if cancel.is_cancelled() {
                     break 'outer;
                 }
-                let ddl = manager.get_event_ddl(conn_id, db, &event.name).await?.create_sql;
-                write_object_block(&mut output, "Event", db, &event.name, &ddl, options.definer_strip, dialect)?;
+                output.start_object(db, &format!("event-{}", event.name), options, dialect)?;
+                let ddl = manager
+                    .get_event_ddl(conn_id, db, &event.name)
+                    .await?
+                    .create_sql;
+                write_object_block(
+                    &mut output,
+                    "Event",
+                    db,
+                    &event.name,
+                    &ddl,
+                    options.definer_strip,
+                    dialect,
+                )?;
             }
         }
     }
@@ -1274,12 +1468,7 @@ async fn run_dump_inner(
     let cancelled = cancel.is_cancelled();
     let bytes = output.finish(app, Some(manager), !cancelled).await?;
 
-    reporter.emit_now(
-        if cancelled { "cancelled" } else { "done" },
-        None,
-        0,
-        bytes,
-    );
+    reporter.emit_now(if cancelled { "cancelled" } else { "done" }, None, 0, bytes);
 
     Ok(ExportResult {
         bytes_written: bytes,
@@ -1298,8 +1487,174 @@ fn maybe_strip_definer(ddl: &str, strip: bool) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// SQL dump output switching (single file vs one file per object)
+// ---------------------------------------------------------------------------
+
+/// SQL-dump output: one stream, or HeidiSQL's "Directory" mode — a file per
+/// object under `<dir>/<db>/`, each carrying the dump preamble (header,
+/// session setup, db header) so files import standalone.
+struct DumpWriter {
+    current: Option<ExportOutput>,
+    /// Some((dir, overwrite)) in per-object mode.
+    dir: Option<(PathBuf, bool)>,
+    /// Bytes already flushed in closed per-object files.
+    closed_bytes: u64,
+    /// Per-object file names already used this run — sanitized names can
+    /// collide (`a/b` and `a:b` both become `a_b`) and one object must never
+    /// silently overwrite another's file.
+    used_files: std::collections::HashSet<String>,
+}
+
+impl DumpWriter {
+    fn open(
+        destination: &ExportDestination,
+        per_table_files: bool,
+        overwrite: bool,
+    ) -> Result<Self> {
+        if per_table_files {
+            match destination {
+                ExportDestination::File { path, gzip: false } => Ok(Self {
+                    current: None,
+                    dir: Some((PathBuf::from(path), overwrite)),
+                    closed_bytes: 0,
+                    used_files: std::collections::HashSet::new(),
+                }),
+                ExportDestination::File { .. } => Err(AppError::Db(
+                    "one file per object requires an uncompressed file destination".into(),
+                )),
+                _ => Err(AppError::Db(
+                    "one file per object requires a file destination".into(),
+                )),
+            }
+        } else {
+            Ok(Self {
+                current: Some(ExportOutput::open(destination, overwrite)?),
+                dir: None,
+                closed_bytes: 0,
+                used_files: std::collections::HashSet::new(),
+            })
+        }
+    }
+
+    fn per_object(&self) -> bool {
+        self.dir.is_some()
+    }
+
+    fn write_str(&mut self, text: &str) -> Result<()> {
+        self.current
+            .as_mut()
+            .expect("dump object opened before writing")
+            .write_str(text)
+    }
+
+    fn bytes_so_far(&self) -> u64 {
+        self.closed_bytes
+            + self
+                .current
+                .as_ref()
+                .map(ExportOutput::bytes_so_far)
+                .unwrap_or(0)
+    }
+
+    /// Close the current per-object file (no-op in single-stream mode).
+    fn end_object(&mut self) -> Result<()> {
+        if !self.per_object() {
+            return Ok(());
+        }
+        if let Some(out) = self.current.as_mut() {
+            self.closed_bytes += out.close_file()?;
+        }
+        self.current = None;
+        Ok(())
+    }
+
+    /// Open the next object's file (per-object mode) and write its preamble.
+    /// `file_name` is the file stem; callers disambiguate same-namespace
+    /// objects (a function and a table may share a name — the file cannot).
+    fn start_object(
+        &mut self,
+        db: &str,
+        file_name: &str,
+        options: &SqlDumpOptions,
+        dialect: SqlDialect,
+    ) -> Result<()> {
+        self.end_object()?;
+        let Some((dir, overwrite)) = &self.dir else {
+            return Ok(());
+        };
+        let db_dir = dir.join(sanitize_path_part(db));
+        std::fs::create_dir_all(&db_dir)?;
+        let stem = sanitize_path_part(file_name);
+        let mut file_name = format!("{stem}.sql");
+        let mut n = 2;
+        while !self.used_files.insert(file_name.clone()) {
+            file_name = format!("{stem}-{n}.sql");
+            n += 1;
+        }
+        let dest = ExportDestination::File {
+            path: db_dir.join(file_name).display().to_string(),
+            gzip: false,
+        };
+        let mut out = ExportOutput::open(&dest, *overwrite)?;
+        out.write_str(&sql_dump::dump_header("DBobcat", env!("CARGO_PKG_VERSION")))?;
+        out.write_str(sql_dump::session_setup_sql(dialect))?;
+        if options.create_db_header && dialect == SqlDialect::Mysql {
+            if options.drop_database {
+                if let Some(drop_db) = sql_dump::drop_database_sql(db, dialect) {
+                    out.write_str(&drop_db)?;
+                }
+            }
+            out.write_str(&sql_dump::create_db_sql(db))?;
+        }
+        self.current = Some(out);
+        Ok(())
+    }
+
+    async fn finish(
+        mut self,
+        app: &AppHandle,
+        manager: Option<&ConnectionManager>,
+        run_server: bool,
+    ) -> Result<u64> {
+        self.end_object()?;
+        match self.current {
+            Some(out) => out.finish(app, manager, run_server).await,
+            None => Ok(self.closed_bytes),
+        }
+    }
+}
+
+/// Filesystem-safe path component (HeidiSQL errors on illegal characters;
+/// substituting keeps one odd name from killing a long dump).
+fn sanitize_path_part(name: &str) -> String {
+    const ILLEGAL: &str = "/\\:*?\"<>|";
+    let mut out: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || ILLEGAL.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    // Windows trims trailing dots/spaces — avoid silent name collisions.
+    while out.ends_with('.') || out.ends_with(' ') {
+        out.pop();
+    }
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if out.is_empty() || RESERVED.contains(&out.to_ascii_uppercase().as_str()) {
+        out.insert(0, '_');
+    }
+    out
+}
+
 fn write_object_block(
-    output: &mut ExportOutput,
+    output: &mut DumpWriter,
     label: &str,
     db: &str,
     name: &str,
@@ -1307,7 +1662,10 @@ fn write_object_block(
     definer_strip: bool,
     dialect: SqlDialect,
 ) -> Result<()> {
-    output.write_str(&sql_dump::structure_comment(label, &quote_qualified(&[db, name])))?;
+    output.write_str(&sql_dump::structure_comment(
+        label,
+        &quote_qualified(&[db, name]),
+    ))?;
     let text = maybe_strip_definer(ddl, definer_strip);
     if dialect == SqlDialect::Mysql {
         // Compound bodies contain semicolons: wrap them in DELIMITER blocks
@@ -1343,7 +1701,9 @@ pub async fn export_objects_ddl(
 
     let result = async {
         if matches!(destination, ExportDestination::Server { .. }) {
-            return Err(AppError::Db("DDL export supports files and clipboard only".into()));
+            return Err(AppError::Db(
+                "DDL export supports files and clipboard only".into(),
+            ));
         }
         let mut output = ExportOutput::open(&destination, overwrite)?;
         let reporter = ProgressReporter::new(app, id, requests.len());
@@ -1391,10 +1751,22 @@ async fn fetch_object_ddl(
     req: &DdlObjectRequest,
 ) -> Result<String> {
     match req.kind {
-        ObjectKind::Table => Ok(manager.get_table_ddl(conn_id, &req.db, &req.name).await?.create_sql),
-        ObjectKind::View => Ok(manager.get_view_ddl(conn_id, &req.db, &req.name).await?.create_sql),
-        ObjectKind::Trigger => Ok(manager.get_trigger_ddl(conn_id, &req.db, &req.name).await?.create_sql),
-        ObjectKind::Event => Ok(manager.get_event_ddl(conn_id, &req.db, &req.name).await?.create_sql),
+        ObjectKind::Table => Ok(manager
+            .get_table_ddl(conn_id, &req.db, &req.name)
+            .await?
+            .create_sql),
+        ObjectKind::View => Ok(manager
+            .get_view_ddl(conn_id, &req.db, &req.name)
+            .await?
+            .create_sql),
+        ObjectKind::Trigger => Ok(manager
+            .get_trigger_ddl(conn_id, &req.db, &req.name)
+            .await?
+            .create_sql),
+        ObjectKind::Event => Ok(manager
+            .get_event_ddl(conn_id, &req.db, &req.name)
+            .await?
+            .create_sql),
         ObjectKind::Routine => {
             let kind = req.routine_kind.unwrap_or(RoutineKind::Procedure);
             Ok(manager
@@ -1412,5 +1784,59 @@ fn kind_label(kind: ObjectKind) -> &'static str {
         ObjectKind::Routine => "ROUTINE",
         ObjectKind::Trigger => "TRIGGER",
         ObjectKind::Event => "EVENT",
+    }
+}
+
+#[cfg(test)]
+mod dump_writer_tests {
+    use super::*;
+
+    #[test]
+    fn path_parts_keep_unicode_and_strip_illegal() {
+        assert_eq!(sanitize_path_part("shop_db"), "shop_db");
+        assert_eq!(sanitize_path_part("café"), "café");
+        assert_eq!(
+            sanitize_path_part("a/b\\c:d*e?f\"g<h>i|j"),
+            "a_b_c_d_e_f_g_h_i_j"
+        );
+    }
+
+    #[test]
+    fn path_parts_trim_windows_trailing_dots_and_spaces() {
+        assert_eq!(sanitize_path_part("t."), "t");
+        assert_eq!(sanitize_path_part("t  "), "t");
+    }
+
+    #[test]
+    fn path_parts_avoid_windows_reserved_names_and_emptiness() {
+        assert_eq!(sanitize_path_part("CON"), "_CON");
+        assert_eq!(sanitize_path_part(""), "_");
+        assert_eq!(sanitize_path_part("..."), "_");
+    }
+
+    #[test]
+    fn colliding_object_names_get_distinct_files() {
+        // `a/b` and `a:b` both sanitize to `a_b` — the second object must
+        // land beside the first, not silently overwrite it.
+        let dir = std::env::temp_dir().join(format!("dbobcat-dump-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let writer = DumpWriter::open(
+            &ExportDestination::File { path: dir.display().to_string(), gzip: false },
+            true,
+            true,
+        )
+        .expect("per-object writer");
+        let options = sql_dump::SqlDumpOptions::default();
+        let mut writer = writer;
+        writer
+            .start_object("db1", "a/b", &options, SqlDialect::Mysql)
+            .expect("first object");
+        writer
+            .start_object("db1", "a:b", &options, SqlDialect::Mysql)
+            .expect("second object");
+        let db_dir = dir.join("db1");
+        assert!(db_dir.join("a_b.sql").is_file());
+        assert!(db_dir.join("a_b-2.sql").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

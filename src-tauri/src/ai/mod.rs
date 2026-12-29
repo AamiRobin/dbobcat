@@ -162,7 +162,10 @@ pub fn build_messages(job: &AiJob) -> Result<Vec<ChatMessage>> {
                         dialect = dialect_label(&job.dialect)
                     ),
                 },
-                ChatMessage { role: "user", content: user },
+                ChatMessage {
+                    role: "user",
+                    content: user,
+                },
             ])
         }
         AiMode::Fix => {
@@ -191,7 +194,10 @@ pub fn build_messages(job: &AiJob) -> Result<Vec<ChatMessage>> {
                         dialect = dialect_label(&job.dialect)
                     ),
                 },
-                ChatMessage { role: "user", content: user },
+                ChatMessage {
+                    role: "user",
+                    content: user,
+                },
             ])
         }
         AiMode::Explain => {
@@ -264,11 +270,16 @@ pub async fn stream_chat(
 ) -> Result<String> {
     let wire: Vec<WireMessage> = messages
         .iter()
-        .map(|m| WireMessage { role: m.role.to_string(), content: Some(m.content.clone()), tool_calls: None, tool_call_id: None })
+        .map(|m| WireMessage {
+            role: m.role.to_string(),
+            content: Some(m.content.clone()),
+            tool_calls: None,
+            tool_call_id: None,
+        })
         .collect();
-    let outcome = stream_completion(
-        config, api_key, &wire, None, max_tokens, cancel, |delta| on_delta(delta),
-    )
+    let outcome = stream_completion(config, api_key, &wire, None, max_tokens, cancel, |delta| {
+        on_delta(delta)
+    })
     .await?;
     Ok(outcome.text)
 }
@@ -415,7 +426,9 @@ pub async fn stream_completion(
     }
     finish_tool_calls(&mut outcome, &mut tool_frags);
     if outcome.text.is_empty() && outcome.tool_calls.is_empty() {
-        return Err(AppError::Config("AI provider returned an empty response".into()));
+        return Err(AppError::Config(
+            "AI provider returned an empty response".into(),
+        ));
     }
     Ok(outcome)
 }
@@ -487,29 +500,23 @@ fn extract_frame(
                 // Index-less providers: match by id, else treat each frame
                 // as a continuation of the newest entry.
                 let entry_index = match explicit_index {
-                    Some(index) => {
-                        match tool_frags.iter().position(|(i, ..)| *i == index) {
-                            Some(entry_index) => entry_index,
-                            None => {
-                                tool_frags.push((index, fragment_id, None, String::new()));
-                                tool_frags.len() - 1
-                            }
+                    Some(index) => match tool_frags.iter().position(|(i, ..)| *i == index) {
+                        Some(entry_index) => entry_index,
+                        None => {
+                            tool_frags.push((index, fragment_id, None, String::new()));
+                            tool_frags.len() - 1
                         }
-                    }
+                    },
                     None => {
                         if let Some(id) = fragment_id.as_ref() {
-                            match tool_frags
-                                .iter()
-                                .position(|(_, existing, _, _)| existing.as_deref() == Some(id.as_str()))
-                            {
+                            match tool_frags.iter().position(|(_, existing, _, _)| {
+                                existing.as_deref() == Some(id.as_str())
+                            }) {
                                 Some(entry_index) => entry_index,
                                 None => {
-                                    let next = tool_frags
-                                        .iter()
-                                        .map(|(i, _, _, _)| *i)
-                                        .max()
-                                        .unwrap_or(0)
-                                        + 1;
+                                    let next =
+                                        tool_frags.iter().map(|(i, _, _, _)| *i).max().unwrap_or(0)
+                                            + 1;
                                     tool_frags.push((next, fragment_id, None, String::new()));
                                     tool_frags.len() - 1
                                 }
@@ -652,7 +659,9 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].role, "system");
         assert!(messages[0].content.contains("MySQL"));
-        assert!(messages[1].content.contains("TABLE users (id int PRIMARY KEY)"));
+        assert!(messages[1]
+            .content
+            .contains("TABLE users (id int PRIMARY KEY)"));
         assert!(messages[1].content.contains("users created today"));
     }
 
@@ -824,7 +833,10 @@ mod tests {
                 base_url: format!("http://127.0.0.1:{port}/v1"),
                 model: "mock".into(),
             },
-            vec![ChatMessage { role: "user", content: "hi".into() }],
+            vec![ChatMessage {
+                role: "user",
+                content: "hi".into(),
+            }],
         )
     }
 
@@ -839,7 +851,9 @@ mod tests {
             "data: [DONE]\n\n",
         ]);
         let (config, messages) = sse_config(port);
-        let text = stream_chat(&config, None, &messages, 128, &cancel, |_| {}).await.unwrap();
+        let text = stream_chat(&config, None, &messages, 128, &cancel, |_| {})
+            .await
+            .unwrap();
         assert_eq!(text, "hello world");
         server.join().unwrap();
     }
@@ -901,7 +915,9 @@ mod tests {
         ]);
         let (config, messages) = sse_config(port);
         // Stream ends without [DONE]: whatever accumulated is still valid.
-        let text = stream_chat(&config, None, &messages, 128, &cancel, |_| {}).await.unwrap();
+        let text = stream_chat(&config, None, &messages, 128, &cancel, |_| {})
+            .await
+            .unwrap();
         assert_eq!(text, "abc");
         server.join().unwrap();
     }
@@ -917,7 +933,9 @@ mod tests {
             "data: [DONE]\n\n",
         ]);
         let (config, messages) = sse_config(port);
-        let text = stream_chat(&config, None, &messages, 128, &cancel, |_| {}).await.unwrap();
+        let text = stream_chat(&config, None, &messages, 128, &cancel, |_| {})
+            .await
+            .unwrap();
         assert_eq!(text, "ok");
         server.join().unwrap();
     }
@@ -934,8 +952,14 @@ mod tests {
         let key = std::env::var("DBOBCAT_AI_LIVE_KEY").ok();
         let model = std::env::var("DBOBCAT_AI_LIVE_MODEL").unwrap_or_else(|_| "gpt-4o-mini".into());
         let cancel = AtomicBool::new(false);
-        let config = AiProviderConfig { base_url: url, model };
-        let messages = vec![ChatMessage { role: "user", content: "Reply with the word OK".into() }];
+        let config = AiProviderConfig {
+            base_url: url,
+            model,
+        };
+        let messages = vec![ChatMessage {
+            role: "user",
+            content: "Reply with the word OK".into(),
+        }];
         let mut deltas = 0;
         let text = stream_chat(&config, key.as_deref(), &messages, 16, &cancel, |_| {
             deltas += 1;

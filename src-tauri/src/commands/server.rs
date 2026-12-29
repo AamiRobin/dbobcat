@@ -8,11 +8,11 @@
 
 use tauri::{AppHandle, State};
 
-use crate::connections::manager::ConnectionManager;
 use crate::connections::dialect::SqlDialect;
+use crate::connections::manager::ConnectionManager;
 use crate::connections::{
-    AlterUserRequest, CreateUserRequest, FindTextRequest, GrantDetail, GrantRequest,
-    ProcessInfo, ServerVariable, StatusVariable, UserMeta,
+    AlterUserRequest, CreateUserRequest, FindTextRequest, GrantDetail, GrantRequest, ProcessInfo,
+    RoleGrantRequest, ServerVariable, StatusVariable, UserMeta,
 };
 use crate::error::{AppError, Result};
 use crate::find_text::{self, FindTextResult};
@@ -80,6 +80,31 @@ pub async fn user_grant_revoke(
     connections.grant_revoke(conn_id, req).await
 }
 
+/// Grant or revoke one role to/from one account (HeidiSQL's roles editor).
+#[tauri::command]
+pub async fn user_grant_role(
+    connections: State<'_, ConnectionManager>,
+    conn_id: u32,
+    req: RoleGrantRequest,
+) -> Result<()> {
+    connections.grant_role(conn_id, req).await
+}
+
+/// Set or clear the account's default role (MySQL/MariaDB; PG rejects).
+/// `role` is `None` to clear it (`SET DEFAULT ROLE NONE`).
+#[tauri::command]
+pub async fn user_set_default_role(
+    connections: State<'_, ConnectionManager>,
+    conn_id: u32,
+    user: String,
+    host: Option<String>,
+    role: Option<String>,
+) -> Result<()> {
+    connections
+        .set_default_role(conn_id, user, host, role)
+        .await
+}
+
 /// One snapshot of server activity.
 #[tauri::command]
 pub async fn process_list(
@@ -100,7 +125,9 @@ pub async fn process_kill(
     if process_id <= 0 {
         return Err(AppError::Db("invalid process id".into()));
     }
-    connections.kill_process(conn_id, process_id, query_only).await
+    connections
+        .kill_process(conn_id, process_id, query_only)
+        .await
 }
 
 /// Server configuration variables (`SHOW VARIABLES` / `SHOW ALL`).
@@ -115,10 +142,7 @@ pub async fn variables_list(
 /// Validate a system-variable identifier (SET GLOBAL target). Only plain
 /// identifiers are accepted — this doubles as injection defense.
 fn valid_variable_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Escape a literal value for single-quoted SQL string context.
@@ -136,29 +160,33 @@ fn quote_sql_string(value: &str) -> String {
     out
 }
 
-/// Apply `SET GLOBAL name = value` (MySQL/MariaDB). Other engines have no
-/// equivalent single-statement mechanism (PostgreSQL needs ALTER SYSTEM +
-/// reload), so they report an explicit unsupported error.
+/// Apply `SET [GLOBAL|SESSION] name = value` (MySQL/MariaDB). HeidiSQL's
+/// variable editor offers the same scope choice (`SET @@…`). Other engines
+/// have no equivalent single-statement mechanism (PostgreSQL needs
+/// ALTER SYSTEM + reload), so they report an explicit unsupported error.
+///
+/// `scope` takes `"global"` (default) or `"session"`; session scope only
+/// affects this app's connection, exactly like HeidiSQL's SESSION radio.
 #[tauri::command]
 pub async fn server_set_variable(
     connections: State<'_, ConnectionManager>,
     conn_id: u32,
     name: String,
     value: String,
+    scope: Option<String>,
 ) -> Result<()> {
     if !valid_variable_name(&name) {
-        return Err(AppError::Config(format!(
-            "invalid variable name: {name}"
-        )));
+        return Err(AppError::Config(format!("invalid variable name: {name}")));
     }
+    let scope = match scope.as_deref() {
+        None | Some("global") => "GLOBAL",
+        Some("session") => "SESSION",
+        Some(other) => return Err(AppError::Config(format!("invalid variable scope: {other}"))),
+    };
     let dialect = connections.server_info(conn_id).await?.dialect;
     let sql = match dialect {
         SqlDialect::Mysql => {
-            format!(
-                "SET GLOBAL {} = {}",
-                name,
-                quote_sql_string(&value)
-            )
+            format!("SET {} {} = {}", scope, name, quote_sql_string(&value))
         }
         SqlDialect::Postgres | SqlDialect::Sqlite => {
             return Err(AppError::Config(

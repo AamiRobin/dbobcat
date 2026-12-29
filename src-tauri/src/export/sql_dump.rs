@@ -89,6 +89,10 @@ pub struct SqlDumpOptions {
     pub truncate_before: bool,
     /// Blobs as `0x…` instead of `_binary'…'`.
     pub hex_blobs: bool,
+    /// HeidiSQL's "Directory" output mode: one file per object under
+    /// `<dir>/<db>/<object>.sql` instead of a single stream. Requires an
+    /// uncompressed file destination; `dbs`/`tables` selection is unchanged.
+    pub per_table_files: bool,
 }
 
 impl Default for SqlDumpOptions {
@@ -116,6 +120,7 @@ impl Default for SqlDumpOptions {
             data_statement: DataStatement::Insert,
             truncate_before: false,
             hex_blobs: false,
+            per_table_files: false,
         }
     }
 }
@@ -177,7 +182,10 @@ pub fn truncate_table_sql(db: &str, table: &str, dialect: SqlDialect) -> String 
     // with each engine's identifier style and escapes embedded quotes.
     match dialect {
         SqlDialect::Mysql => {
-            format!("TRUNCATE TABLE {};\n", SqlDialect::Mysql.quote_qualified(&[db, table]))
+            format!(
+                "TRUNCATE TABLE {};\n",
+                SqlDialect::Mysql.quote_qualified(&[db, table])
+            )
         }
         SqlDialect::Postgres => {
             format!(
@@ -220,7 +228,10 @@ pub fn delete_row_sql(
     if terms.is_empty() {
         return None;
     }
-    Some(format!("DELETE FROM {table_q} WHERE {};\n", terms.join(" AND ")))
+    Some(format!(
+        "DELETE FROM {table_q} WHERE {};\n",
+        terms.join(" AND ")
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -238,10 +249,7 @@ pub fn drop_table_sql(db: &str, table: &str) -> String {
 
 /// `LOCK TABLES `db`.`t` WRITE;`
 pub fn lock_table_sql(db: &str, table: &str) -> String {
-    format!(
-        "LOCK TABLES {} WRITE;\n",
-        quote_qualified(&[db, table])
-    )
+    format!("LOCK TABLES {} WRITE;\n", quote_qualified(&[db, table]))
 }
 
 pub const UNLOCK_TABLES_SQL: &str = "UNLOCK TABLES;\n";
@@ -549,7 +557,6 @@ mod tests {
         v
     }
 
-
     #[test]
     fn header_contains_app_and_time() {
         let h = dump_header("DBobcat", "0.1.0");
@@ -568,14 +575,21 @@ mod tests {
     #[test]
     fn create_db_and_use_are_emitted() {
         let sql = create_db_sql("shop");
-        assert!(sql.starts_with("CREATE DATABASE IF NOT EXISTS `shop` DEFAULT CHARACTER SET utf8mb4;\n"));
+        assert!(sql
+            .starts_with("CREATE DATABASE IF NOT EXISTS `shop` DEFAULT CHARACTER SET utf8mb4;\n"));
         assert!(sql.contains("\nUSE `shop`;\n"));
     }
 
     #[test]
     fn drop_and_lock_use_qualified_names() {
-        assert_eq!(drop_table_sql("shop", "users"), "DROP TABLE IF EXISTS `shop`.`users`;\n");
-        assert_eq!(lock_table_sql("shop", "users"), "LOCK TABLES `shop`.`users` WRITE;\n");
+        assert_eq!(
+            drop_table_sql("shop", "users"),
+            "DROP TABLE IF EXISTS `shop`.`users`;\n"
+        );
+        assert_eq!(
+            lock_table_sql("shop", "users"),
+            "LOCK TABLES `shop`.`users` WRITE;\n"
+        );
         assert_eq!(UNLOCK_TABLES_SQL, "UNLOCK TABLES;\n");
     }
 
@@ -588,7 +602,8 @@ mod tests {
         assert_eq!(strip_definers(sql2), "CREATE VIEW v AS SELECT 1");
 
         // Multiple definers in one script.
-        let both = "CREATE DEFINER=`a`@`b` VIEW x AS SELECT 1; CREATE DEFINER=c@d VIEW y AS SELECT 2;";
+        let both =
+            "CREATE DEFINER=`a`@`b` VIEW x AS SELECT 1; CREATE DEFINER=c@d VIEW y AS SELECT 2;";
         assert_eq!(
             strip_definers(both),
             "CREATE VIEW x AS SELECT 1; CREATE VIEW y AS SELECT 2;"
@@ -677,18 +692,31 @@ mod tests {
         let mut b = InsertBatcher::new("`d`.`t`", &["a".into()], false, false, false, false)
             .with_mode(DataStatement::Replace);
         b.push_row(&[rv(RowValue::Int(5))]);
-        assert!(b.finish().unwrap().starts_with("REPLACE INTO `d`.`t` VALUES (5);"));
+        assert!(b
+            .finish()
+            .unwrap()
+            .starts_with("REPLACE INTO `d`.`t` VALUES (5);"));
     }
 
     #[test]
     fn pg_replace_falls_back_to_upsert_tail() {
-        let mut b = InsertBatcher::new("\"d\".\"t\"", &["id".into(), "v".into()], false, false, false, false)
-            .with_dialect(SqlDialect::Postgres)
-            .with_mode(DataStatement::Replace)
-            .with_pg_upsert(&["id".to_string()]);
+        let mut b = InsertBatcher::new(
+            "\"d\".\"t\"",
+            &["id".into(), "v".into()],
+            false,
+            false,
+            false,
+            false,
+        )
+        .with_dialect(SqlDialect::Postgres)
+        .with_mode(DataStatement::Replace)
+        .with_pg_upsert(&["id".to_string()]);
         b.push_row(&[rv(RowValue::Int(1)), rv(RowValue::Str("x".into()))]);
         let out = b.finish().unwrap();
-        assert!(out.starts_with("INSERT INTO \"d\".\"t\" VALUES (1, 'x')"), "{out}");
+        assert!(
+            out.starts_with("INSERT INTO \"d\".\"t\" VALUES (1, 'x')"),
+            "{out}"
+        );
         assert!(
             out.contains("ON CONFLICT (\"id\") DO UPDATE SET \"v\" = excluded.\"v\";"),
             "{out}"
@@ -702,7 +730,10 @@ mod tests {
             .with_mode(DataStatement::Replace);
         b.push_row(&[rv(RowValue::Int(1))]);
         let out = b.finish().unwrap();
-        assert!(out.starts_with("INSERT INTO \"d\".\"t\" VALUES (1);"), "{out}");
+        assert!(
+            out.starts_with("INSERT INTO \"d\".\"t\" VALUES (1);"),
+            "{out}"
+        );
     }
 
     #[test]

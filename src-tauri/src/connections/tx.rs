@@ -100,7 +100,9 @@ pub enum StmtClass {
     Tcl,
     /// Data definition. `implicit_commit` = executing this statement
     /// successfully force-commits an open transaction (MySQL DDL).
-    Ddl { implicit_commit: bool },
+    Ddl {
+        implicit_commit: bool,
+    },
     Other,
 }
 
@@ -283,10 +285,7 @@ impl TxLedger {
 
     /// Number of uncommitted DML statements currently tracked.
     pub fn dml_count(&self) -> u64 {
-        self.entries
-            .iter()
-            .filter(|e| e.kind == "dml")
-            .count() as u64
+        self.entries.iter().filter(|e| e.kind == "dml").count() as u64
     }
 
     /// Record an aggregate DML entry for batch operations whose per-row SQL
@@ -303,7 +302,12 @@ impl TxLedger {
     pub fn on_statement_ok(&mut self, dialect: SqlDialect, sql: &str, rows_affected: u64) {
         let class = classify(dialect, sql);
         let started_ms = now_ms();
-        self.push_entry(TxEntry::new(sql, rows_affected, started_ms, class.entry_kind()));
+        self.push_entry(TxEntry::new(
+            sql,
+            rows_affected,
+            started_ms,
+            class.entry_kind(),
+        ));
         self.apply_class(dialect, class, sql);
     }
 
@@ -395,10 +399,7 @@ mod tests {
             classify(MY, "-- note\n# hash\n/* block */ SELECT 1"),
             StmtClass::Select
         );
-        assert_eq!(
-            classify(MY, " /* c */ UPDATE t SET x = 1"),
-            StmtClass::Dml
-        );
+        assert_eq!(classify(MY, " /* c */ UPDATE t SET x = 1"), StmtClass::Dml);
     }
 
     #[test]
@@ -421,37 +422,88 @@ mod tests {
 
     #[test]
     fn mysql_ddl_implies_commit() {
-        assert_eq!(classify(MY, "CREATE TABLE t (id int)"), StmtClass::Ddl { implicit_commit: true });
-        assert_eq!(classify(MY, "alter table t add c int"), StmtClass::Ddl { implicit_commit: true });
-        assert_eq!(classify(MY, "DROP INDEX ix ON t"), StmtClass::Ddl { implicit_commit: true });
-        assert_eq!(classify(MY, "RENAME TABLE a TO b"), StmtClass::Ddl { implicit_commit: true });
-        assert_eq!(classify(MY, "truncate table t"), StmtClass::Ddl { implicit_commit: true });
+        assert_eq!(
+            classify(MY, "CREATE TABLE t (id int)"),
+            StmtClass::Ddl {
+                implicit_commit: true
+            }
+        );
+        assert_eq!(
+            classify(MY, "alter table t add c int"),
+            StmtClass::Ddl {
+                implicit_commit: true
+            }
+        );
+        assert_eq!(
+            classify(MY, "DROP INDEX ix ON t"),
+            StmtClass::Ddl {
+                implicit_commit: true
+            }
+        );
+        assert_eq!(
+            classify(MY, "RENAME TABLE a TO b"),
+            StmtClass::Ddl {
+                implicit_commit: true
+            }
+        );
+        assert_eq!(
+            classify(MY, "truncate table t"),
+            StmtClass::Ddl {
+                implicit_commit: true
+            }
+        );
     }
 
     #[test]
     fn mysql_temporary_exceptions() {
         assert_eq!(
             classify(MY, "CREATE TEMPORARY TABLE t (id int)"),
-            StmtClass::Ddl { implicit_commit: false }
+            StmtClass::Ddl {
+                implicit_commit: false
+            }
         );
         assert_eq!(
             classify(MY, "DROP TEMPORARY TABLE IF EXISTS t"),
-            StmtClass::Ddl { implicit_commit: false }
+            StmtClass::Ddl {
+                implicit_commit: false
+            }
         );
         // ALTER TEMPORARY does not exist as valid syntax; if it appears it is
         // treated as committing like any other ALTER.
         assert_eq!(
             classify(MY, "ALTER TEMPORARY TABLE t ADD x int"),
-            StmtClass::Ddl { implicit_commit: true }
+            StmtClass::Ddl {
+                implicit_commit: true
+            }
         );
     }
 
     #[test]
     fn postgres_ddl_never_commits_implicitly() {
-        assert_eq!(classify(PG, "CREATE TABLE t (id int)"), StmtClass::Ddl { implicit_commit: false });
-        assert_eq!(classify(PG, "CREATE TEMPORARY TABLE t (id int)"), StmtClass::Ddl { implicit_commit: false });
-        assert_eq!(classify(PG, "TRUNCATE t"), StmtClass::Ddl { implicit_commit: false });
-        assert_eq!(classify(PG, "drop table t"), StmtClass::Ddl { implicit_commit: false });
+        assert_eq!(
+            classify(PG, "CREATE TABLE t (id int)"),
+            StmtClass::Ddl {
+                implicit_commit: false
+            }
+        );
+        assert_eq!(
+            classify(PG, "CREATE TEMPORARY TABLE t (id int)"),
+            StmtClass::Ddl {
+                implicit_commit: false
+            }
+        );
+        assert_eq!(
+            classify(PG, "TRUNCATE t"),
+            StmtClass::Ddl {
+                implicit_commit: false
+            }
+        );
+        assert_eq!(
+            classify(PG, "drop table t"),
+            StmtClass::Ddl {
+                implicit_commit: false
+            }
+        );
     }
 
     #[test]
@@ -465,14 +517,23 @@ mod tests {
 
     #[test]
     fn with_leading_cte_counts_as_select() {
-        assert_eq!(classify(MY, "WITH x AS (SELECT 1) SELECT * FROM x"), StmtClass::Select);
+        assert_eq!(
+            classify(MY, "WITH x AS (SELECT 1) SELECT * FROM x"),
+            StmtClass::Select
+        );
     }
 
     #[test]
     fn entry_kind_mapping() {
         assert_eq!(StmtClass::Select.entry_kind(), "select");
         assert_eq!(StmtClass::Dml.entry_kind(), "dml");
-        assert_eq!(StmtClass::Ddl { implicit_commit: false }.entry_kind(), "ddl");
+        assert_eq!(
+            StmtClass::Ddl {
+                implicit_commit: false
+            }
+            .entry_kind(),
+            "ddl"
+        );
         assert_eq!(StmtClass::Tcl.entry_kind(), "other");
         assert_eq!(StmtClass::Other.entry_kind(), "other");
     }

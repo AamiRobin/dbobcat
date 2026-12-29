@@ -64,7 +64,10 @@ pub fn is_connection_lost(message: &str) -> bool {
 /// - Values above one day clamp to one day.
 ///
 /// Returns the interval in seconds.
-pub fn effective_keep_alive_sec(engine: crate::connections::DbType, keep_alive_sec: Option<u64>) -> Option<u64> {
+pub fn effective_keep_alive_sec(
+    engine: crate::connections::DbType,
+    keep_alive_sec: Option<u64>,
+) -> Option<u64> {
     match engine {
         crate::connections::DbType::Sqlite => None,
         _ => match keep_alive_sec {
@@ -128,9 +131,7 @@ mod tests {
         assert!(!is_connection_lost(
             "Lock wait timeout exceeded; try restarting transaction"
         ));
-        assert!(!is_connection_lost(
-            "Duplicate entry '1' for key 'PRIMARY'"
-        ));
+        assert!(!is_connection_lost("Duplicate entry '1' for key 'PRIMARY'"));
         assert!(!is_connection_lost(
             "You have an error in your SQL syntax near 'FORM'"
         ));
@@ -150,7 +151,10 @@ mod tests {
         assert_eq!(effective_keep_alive_sec(DbType::Sqlite, None), None);
         assert_eq!(effective_keep_alive_sec(DbType::Sqlite, Some(5)), None);
         assert_eq!(effective_keep_alive_sec(DbType::Mysql, Some(0)), None);
-        assert_eq!(effective_keep_alive_sec(DbType::Postgres, Some(45)), Some(45));
+        assert_eq!(
+            effective_keep_alive_sec(DbType::Postgres, Some(45)),
+            Some(45)
+        );
         assert_eq!(
             effective_keep_alive_sec(DbType::Mysql, Some(u64::MAX)),
             Some(MAX_KEEP_ALIVE_SEC)

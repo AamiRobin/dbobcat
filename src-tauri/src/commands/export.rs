@@ -13,11 +13,11 @@ use tokio::task::spawn_blocking;
 use crate::connections::manager::ConnectionManager;
 use crate::connections::RowValue;
 use crate::error::Result;
+use crate::export::sql_dump::SqlDumpOptions;
 use crate::export::{
     request_cancel, DdlObjectRequest, ExportDestination, ExportFormat, ExportResult,
     GridExportOptions,
 };
-use crate::export::sql_dump::SqlDumpOptions;
 
 /// Native-dialog file filter (`name` + allowed `extensions`, no dots).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -47,7 +47,10 @@ pub async fn pick_save_path(
             let exts: Vec<&str> = filter.extensions.iter().map(|s| s.as_str()).collect();
             dialog = dialog.add_filter(&filter.name, &exts);
         }
-        Ok(dialog.blocking_save_file().and_then(|p| p.into_path().ok()).map(|p| p.display().to_string()))
+        Ok(dialog
+            .blocking_save_file()
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.display().to_string()))
     })
     .await
     .map_err(|e| crate::error::AppError::Db(format!("dialog task failed: {e}")))?
@@ -55,14 +58,36 @@ pub async fn pick_save_path(
 
 /// Open a native "open file" dialog; `None` when the user cancels.
 #[tauri::command]
-pub async fn pick_open_path(app: AppHandle, filters: Vec<FileDialogFilter>) -> Result<Option<String>> {
+pub async fn pick_open_path(
+    app: AppHandle,
+    filters: Vec<FileDialogFilter>,
+) -> Result<Option<String>> {
     spawn_blocking(move || {
         let mut dialog = app.dialog().file();
         for filter in &filters {
             let exts: Vec<&str> = filter.extensions.iter().map(|s| s.as_str()).collect();
             dialog = dialog.add_filter(&filter.name, &exts);
         }
-        Ok(dialog.blocking_pick_file().and_then(|p| p.into_path().ok()).map(|p| p.display().to_string()))
+        Ok(dialog
+            .blocking_pick_file()
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.display().to_string()))
+    })
+    .await
+    .map_err(|e| crate::error::AppError::Db(format!("dialog task failed: {e}")))?
+}
+
+/// Open a native "pick folder" dialog; `None` when the user cancels. Used by
+/// the per-object SQL dump (one file per object under the chosen directory).
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
+    spawn_blocking(move || {
+        Ok(app
+            .dialog()
+            .file()
+            .blocking_pick_folder()
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.display().to_string()))
     })
     .await
     .map_err(|e| crate::error::AppError::Db(format!("dialog task failed: {e}")))?
@@ -122,8 +147,15 @@ pub async fn export_sql_dump(
     destination: ExportDestination,
     overwrite: bool,
 ) -> Result<ExportResult> {
-    crate::export::export_sql_dump(&app, connections.inner(), conn_id, options, destination, overwrite)
-        .await
+    crate::export::export_sql_dump(
+        &app,
+        connections.inner(),
+        conn_id,
+        options,
+        destination,
+        overwrite,
+    )
+    .await
 }
 
 /// Copy the CREATE definitions of the requested objects to file/clipboard.

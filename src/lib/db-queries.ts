@@ -34,6 +34,14 @@ export async function fetchDatabases(connId: number): Promise<DatabaseInfo[]> {
   return ipc<DatabaseInfo[]>("db_list_databases", { connId });
 }
 
+/**
+ * Switch the session's default database (MySQL `USE`): unqualified
+ * statements — including a brand-new query tab — resolve against it.
+ */
+export function useDatabase(connId: number, db: string): Promise<void> {
+  return ipc<void>("db_use_database", { connId, db });
+}
+
 /** CREATE DATABASE (MySQL/PostgreSQL); SQLite is rejected by the backend. */
 export function createDatabase(
   connId: number,

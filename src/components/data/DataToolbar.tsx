@@ -30,6 +30,7 @@ import {
   buildPostPlan,
   changesetCount,
   getChangeset,
+  pruneSucceeded,
   useChangesetStore,
 } from "@/stores/changesets";
 import type {
@@ -132,7 +133,8 @@ export function DataToolbar(props: DataToolbarProps) {
         pruneSucceeded(props.tabId, plan, new Set(errors.map((e) => e.index)));
       }
       if (failed === 0 || applied + failed !== plan.changes.length) {
-        if (failed === 0) clearChangeset(props.tabId);
+        // Committed changes must not come back as staged ones via undo.
+        if (failed === 0) clearChangeset(props.tabId, false);
       }
       // Offsets may have shifted (deletes/inserts): reload page 0.
       props.onHardReload();
@@ -273,37 +275,6 @@ export function DataToolbar(props: DataToolbarProps) {
   );
 }
 
-/**
- * Remove only the changeset entries whose posted change succeeded, keeping
- * failed ones editable. `failed` holds the indexes of failing changes.
- */
-function pruneSucceeded(
-  tabId: string,
-  plan: ReturnType<typeof buildPostPlan>,
-  failed: Set<number>,
-) {
-  const store = useChangesetStore.getState();
-  const columns = plan.columnNames;
-
-  for (let i = 0; i < plan.origins.length; i++) {
-    if (failed.has(i)) continue;
-    const origin = plan.origins[i];
-    switch (origin.type) {
-      case "delete":
-        store.toggleDeleteRow(tabId, origin.rowIndex); // currently marked → unmark
-        break;
-      case "insert":
-        store.removeInsertRow(tabId, origin.rowId);
-        break;
-      case "update":
-        for (const column of origin.columns) {
-          const colIndex = columns.indexOf(column);
-          if (colIndex >= 0) store.removeUpdate(tabId, origin.rowIndex, colIndex);
-        }
-        break;
-    }
-  }
-}
 
 /**
  * "Search all columns" input. Typing is instant; the term commits to the

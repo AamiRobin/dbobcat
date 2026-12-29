@@ -7,6 +7,7 @@ import { EmptyPlaceholder } from "@/components/layout/EmptyPlaceholder";
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fetchStatus, fetchVariables, formatUptime, serverKeys, setServerVariable } from "@/lib/server-queries";
@@ -43,17 +44,24 @@ function ServerVarsInner({ connId }: { connId: number }) {
   /** Variable currently being edited (MySQL only). */
   const [editingName, setEditingName] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
+  // HeidiSQL's variable editor offers a SESSION/GLOBAL scope choice; session
+  // is its default and only affects this app's connection.
+  const [editScope, setEditScope] = useState<"session" | "global">("session");
   const saveVar = useMutation({
-    mutationFn: (v: { name: string; value: string }) =>
-      setServerVariable(connId, v.name, v.value),
+    mutationFn: (v: { name: string; value: string; scope: "session" | "global" }) =>
+      setServerVariable(connId, v.name, v.value, v.scope),
     onSuccess: (_res, v) => {
-      notify.success(`SET GLOBAL ${v.name} applied.`);
-      log("success", `SET GLOBAL ${v.name} = '${v.value}'`, `SET GLOBAL ${v.name} = '${v.value}';`);
+      notify.success(`SET ${v.scope.toUpperCase()} ${v.name} applied.`);
+      log(
+        "success",
+        `SET ${v.scope.toUpperCase()} ${v.name} = '${v.value}'`,
+        `SET ${v.scope.toUpperCase()} ${v.name} = '${v.value}';`,
+      );
       setEditingName(null);
       void variables.refetch();
     },
     onError: (err) =>
-      notify.error(`SET GLOBAL failed: ${err instanceof Error ? err.message : String(err)}`),
+      notify.error(`SET variable failed: ${err instanceof Error ? err.message : String(err)}`),
   });
 
   function startEdit(name: string, value: string) {
@@ -134,10 +142,12 @@ function ServerVarsInner({ connId }: { connId: number }) {
           editable={editable}
           editingName={editingName}
           editDraft={editDraft}
+          editScope={editScope}
           editBusy={saveVar.isPending}
           onEdit={startEdit}
           onEditDraft={setEditDraft}
-          onSave={(name) => saveVar.mutate({ name, value: editDraft })}
+          onEditScope={setEditScope}
+          onSave={(name) => saveVar.mutate({ name, value: editDraft, scope: editScope })}
           onCancel={() => setEditingName(null)}
         />
       </TabsContent>
@@ -170,9 +180,11 @@ function NameValueTable({
   editable = false,
   editingName = null,
   editDraft = "",
+  editScope = "session",
   editBusy = false,
   onEdit,
   onEditDraft,
+  onEditScope,
   onSave,
   onCancel,
 }: {
@@ -180,13 +192,15 @@ function NameValueTable({
   isLoading: boolean;
   error: string | null;
   emptyLabel: string;
-  /** MySQL only: variables can be edited via SET GLOBAL. */
+  /** MySQL only: variables can be edited via SET [GLOBAL|SESSION]. */
   editable?: boolean;
   editingName?: string | null;
   editDraft?: string;
+  editScope?: "session" | "global";
   editBusy?: boolean;
   onEdit?: (name: string, value: string) => void;
   onEditDraft?: (v: string) => void;
+  onEditScope?: (v: "session" | "global") => void;
   onSave?: (name: string) => void;
   onCancel?: () => void;
 }) {
@@ -215,6 +229,21 @@ function NameValueTable({
             <TableCell className="font-mono">
               {editable && editingName === r.name ? (
                 <span className="flex items-center gap-1">
+                  {onEditScope && (
+                    <Select value={editScope} onValueChange={(v) => onEditScope(v as "session" | "global")}>
+                      <SelectTrigger
+                        size="sm"
+                        aria-label={`Scope for ${r.name}`}
+                        className="h-6 w-[72px] px-1.5 font-mono text-[10px] uppercase"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="session" className="text-xs">session</SelectItem>
+                        <SelectItem value="global" className="text-xs">global</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  )}
                   <Input
                     autoFocus
                     value={editDraft}

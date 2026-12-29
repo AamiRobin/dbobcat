@@ -13,8 +13,8 @@
 
 use std::io::{Seek, Write};
 
-use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
+use zip::ZipWriter;
 
 use crate::connections::RowValue;
 use crate::error::{AppError, Result};
@@ -61,7 +61,13 @@ fn column_letter(mut index: u32) -> String {
 pub fn sanitize_sheet_name(base: &str, taken: &[String]) -> String {
     let cleaned: String = base
         .chars()
-        .map(|c| if matches!(c, '/' | '\\' | '?' | '*' | '[' | ']' | ':' | '\'') { ' ' } else { c })
+        .map(|c| {
+            if matches!(c, '/' | '\\' | '?' | '*' | '[' | ']' | ':' | '\'') {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     let trimmed = cleaned.trim();
     let mut name: String = if trimmed.is_empty() {
@@ -131,7 +137,10 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         self.zip
-            .start_file(format!("xl/worksheets/sheet{}.xml", self.sheets.len() + 1), options)
+            .start_file(
+                format!("xl/worksheets/sheet{}.xml", self.sheets.len() + 1),
+                options,
+            )
             .map_err(|e| AppError::Io(e.into()))?;
 
         let column_count = self.headers.len();
@@ -165,10 +174,12 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
         }
         xml.push_str("</row>");
 
-        self.zip
-            .write_all(xml.as_bytes())
-            .map_err(AppError::Io)?;
-        self.current = Some(SheetState { name, next_row: 2, column_count });
+        self.zip.write_all(xml.as_bytes()).map_err(AppError::Io)?;
+        self.current = Some(SheetState {
+            name,
+            next_row: 2,
+            column_count,
+        });
         Ok(())
     }
 
@@ -181,7 +192,11 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
             // Overflow: close the current sheet entry, open the next one.
             self.close_current_sheet()?;
             let taken: Vec<String> = self.sheets.iter().map(|s| s.name.clone()).collect();
-            let base = self.sheets.first().map(|s| s.name.clone()).unwrap_or_default();
+            let base = self
+                .sheets
+                .first()
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             self.open_sheet(sanitize_sheet_name(&base, &taken))?;
         }
         let sheet = self.current.as_mut().unwrap();
@@ -192,16 +207,17 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
             xml.push_str(&cell_xml(&reference, value));
         }
         xml.push_str("</row>");
-        self.zip
-            .write_all(xml.as_bytes())
-            .map_err(AppError::Io)?;
+        self.zip.write_all(xml.as_bytes()).map_err(AppError::Io)?;
         sheet.next_row += 1;
         Ok(())
     }
 
     /// Close the open sheet's XML entry; returns its name.
     fn close_current_sheet(&mut self) -> Result<String> {
-        let sheet = self.current.take().ok_or_else(|| AppError::Db("xlsx sheet not started".into()))?;
+        let sheet = self
+            .current
+            .take()
+            .ok_or_else(|| AppError::Db("xlsx sheet not started".into()))?;
         let last_data_row = sheet.next_row - 1;
         let mut xml = String::from("</sheetData>");
         if self.auto_filter && sheet.column_count > 0 && last_data_row >= 1 {
@@ -211,10 +227,12 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
             ));
         }
         xml.push_str("</worksheet>");
-        self.zip
-            .write_all(xml.as_bytes())
-            .map_err(AppError::Io)?;
-        self.sheets.push(SheetState { name: sheet.name, next_row: sheet.next_row, column_count: sheet.column_count });
+        self.zip.write_all(xml.as_bytes()).map_err(AppError::Io)?;
+        self.sheets.push(SheetState {
+            name: sheet.name,
+            next_row: sheet.next_row,
+            column_count: sheet.column_count,
+        });
         Ok(self.sheets.last().unwrap().name.clone())
     }
 
@@ -230,7 +248,9 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
         // styles.xml — minimal: font 0 normal, font 1 bold (style s="1").
-        self.zip.start_file("xl/styles.xml", options).map_err(|e| AppError::Io(e.into()))?;
+        self.zip
+            .start_file("xl/styles.xml", options)
+            .map_err(|e| AppError::Io(e.into()))?;
         self.zip.write_all(
             b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
               <styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
@@ -246,7 +266,9 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
         ).map_err(AppError::Io)?;
 
         // workbook.xml
-        self.zip.start_file("xl/workbook.xml", options).map_err(|e| AppError::Io(e.into()))?;
+        self.zip
+            .start_file("xl/workbook.xml", options)
+            .map_err(|e| AppError::Io(e.into()))?;
         let mut xml = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
              <workbook xmlns=\"{XML_MAIN_NS}\" xmlns:r=\"{XML_REL_NS}\"><sheets>"
@@ -285,7 +307,9 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
         self.zip.write_all(xml.as_bytes()).map_err(AppError::Io)?;
 
         // [Content_Types].xml
-        self.zip.start_file("[Content_Types].xml", options).map_err(|e| AppError::Io(e.into()))?;
+        self.zip
+            .start_file("[Content_Types].xml", options)
+            .map_err(|e| AppError::Io(e.into()))?;
         let mut xml = String::from(
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
              <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
@@ -304,7 +328,9 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
         self.zip.write_all(xml.as_bytes()).map_err(AppError::Io)?;
 
         // _rels/.rels — package root relationship.
-        self.zip.start_file("_rels/.rels", options).map_err(|e| AppError::Io(e.into()))?;
+        self.zip
+            .start_file("_rels/.rels", options)
+            .map_err(|e| AppError::Io(e.into()))?;
         self.zip.write_all(
             format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
@@ -346,9 +372,7 @@ fn cell_xml(reference: &str, value: &RowValue) -> String {
             for b in bytes {
                 hex.push_str(&format!("{b:02X}"));
             }
-            format!(
-                "<c r=\"{reference}\" t=\"inlineStr\"><is><t>0x{hex}</t></is></c>"
-            )
+            format!("<c r=\"{reference}\" t=\"inlineStr\"><is><t>0x{hex}</t></is></c>")
         }
         RowValue::Date(v) | RowValue::Time(v) | RowValue::Datetime(v) => format!(
             "<c r=\"{reference}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
@@ -416,9 +440,7 @@ mod tests {
 
     #[test]
     fn overflow_creates_new_sheet_with_repeated_header() {
-        let rows: Vec<Vec<RowValue>> = (0..4)
-            .map(|i| vec![RowValue::Int(i)])
-            .collect();
+        let rows: Vec<Vec<RowValue>> = (0..4).map(|i| vec![RowValue::Int(i)]).collect();
         // Cap at 2 data rows → rows 3 and 4 land on sheet 2.
         let buffer = build(rows, 2);
 

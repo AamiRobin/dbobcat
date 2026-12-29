@@ -111,7 +111,11 @@ pub fn parse_launch_intent(args: &[String]) -> Option<LaunchIntent> {
         i += 1;
     }
 
-    if found { Some(intent) } else { None }
+    if found {
+        Some(intent)
+    } else {
+        None
+    }
 }
 
 /// Hand the pending launch intent (if any) to the webview; consuming clears it.
@@ -196,9 +200,18 @@ mod tests {
             session_name: Some("local".into()),
             new_query: false,
         };
-        assert_eq!(parse_launch_intent(&args(&["app", "--connect", "local"])), Some(want.clone()));
-        assert_eq!(parse_launch_intent(&args(&["app", "--connect=local"])), Some(want.clone()));
-        assert_eq!(parse_launch_intent(&args(&["app", "-c", "local"])), Some(want));
+        assert_eq!(
+            parse_launch_intent(&args(&["app", "--connect", "local"])),
+            Some(want.clone())
+        );
+        assert_eq!(
+            parse_launch_intent(&args(&["app", "--connect=local"])),
+            Some(want.clone())
+        );
+        assert_eq!(
+            parse_launch_intent(&args(&["app", "-c", "local"])),
+            Some(want)
+        );
     }
 
     #[test]

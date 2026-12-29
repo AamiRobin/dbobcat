@@ -164,6 +164,17 @@ pub async fn db_list_tables(
     connections.list_tables(conn_id, &db).await
 }
 
+/// Switch the session's default database (MySQL `USE`) so unqualified
+/// statements — including a brand-new query tab — resolve against it.
+#[tauri::command]
+pub async fn db_use_database(
+    connections: State<'_, ConnectionManager>,
+    conn_id: u32,
+    db: String,
+) -> Result<()> {
+    connections.use_database(conn_id, &db).await
+}
+
 #[tauri::command]
 pub async fn db_describe_table(
     connections: State<'_, ConnectionManager>,
@@ -173,5 +184,3 @@ pub async fn db_describe_table(
 ) -> Result<Vec<ColumnMeta>> {
     connections.describe_table(conn_id, &db, &table).await
 }
-
-

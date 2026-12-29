@@ -31,10 +31,7 @@ pub struct Snippet {
 fn next_snippet_id(now: DateTime<Utc>) -> String {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!(
-        "s-{}-{seq}",
-        now.timestamp_nanos_opt().unwrap_or_default()
-    )
+    format!("s-{}-{seq}", now.timestamp_nanos_opt().unwrap_or_default())
 }
 
 /// Pure merge used by `snippet_save` (unit-tested): an entry with the same
@@ -107,7 +104,10 @@ mod tests {
 
     #[test]
     fn upsert_moves_matching_name_to_front_replacing_it() {
-        let existing = vec![snip("a", "paginate", "LIMIT 100"), snip("b", "count", "COUNT(*)")];
+        let existing = vec![
+            snip("a", "paginate", "LIMIT 100"),
+            snip("b", "count", "COUNT(*)"),
+        ];
         let merged = upsert_snippet(existing, snip("c", "count", "COUNT(1)"));
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].id, "c");

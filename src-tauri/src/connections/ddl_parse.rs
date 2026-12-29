@@ -184,7 +184,9 @@ fn tokenize(text: &str) -> Vec<Tok> {
                     i += 1;
                 }
                 toks.push(Tok::Parens(
-                    std::str::from_utf8(&b[start..i.min(n)]).unwrap_or("").to_string(),
+                    std::str::from_utf8(&b[start..i.min(n)])
+                        .unwrap_or("")
+                        .to_string(),
                 ));
                 i += 1;
             }
@@ -194,7 +196,10 @@ fn tokenize(text: &str) -> Vec<Tok> {
                 }
             }
             b'-' if b.get(i + 1) == Some(&b'-')
-                && matches!(b.get(i + 2), None | Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r')) =>
+                && matches!(
+                    b.get(i + 2),
+                    None | Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r')
+                ) =>
             {
                 while i < n && b[i] != b'\n' {
                     i += 1;
@@ -238,7 +243,9 @@ fn tok_word(toks: &[Tok], i: usize) -> Option<String> {
 }
 
 fn expect_word(toks: &[Tok], i: usize, want: &str) -> bool {
-    tok_word(toks, i).map(|w| upper(&w) == want).unwrap_or(false)
+    tok_word(toks, i)
+        .map(|w| upper(&w) == want)
+        .unwrap_or(false)
 }
 
 /// Type-extension words that belong to the data type text.
@@ -264,12 +271,10 @@ fn parse_index_columns(inner: &str) -> Vec<String> {
     split_top_level(inner, b',')
         .into_iter()
         .filter_map(|part| {
-            tokenize(&part)
-                .into_iter()
-                .find_map(|t| match t {
-                    Tok::Ident(name) | Tok::Word(name) => Some(name),
-                    _ => None,
-                })
+            tokenize(&part).into_iter().find_map(|t| match t {
+                Tok::Ident(name) | Tok::Word(name) => Some(name),
+                _ => None,
+            })
         })
         .collect()
 }
@@ -498,8 +503,11 @@ fn parse_column_item(toks: &[Tok]) -> Result<ColumnParse> {
                 }
             }
             "COLLATE" | "COLLATION" => {
-                let key: String =
-                    if upper(&word) == "COLLATION" { "COLLATE".into() } else { word.clone() };
+                let key: String = if upper(&word) == "COLLATION" {
+                    "COLLATE".into()
+                } else {
+                    word.clone()
+                };
                 if let Some(w) = tok_word(toks, i + 1) {
                     preserved.push(format!("{key} {w}"));
                     i += 2;
@@ -691,6 +699,7 @@ fn parse_constraint_item(toks: &[Tok], parsed: &mut ParsedTable) {
                 kind: IndexKind::Primary,
                 columns,
                 comment: None,
+                size_bytes: None,
             });
         }
         "UNIQUE" => {
@@ -718,7 +727,8 @@ fn parse_constraint_item(toks: &[Tok], parsed: &mut ParsedTable) {
                 _ => Vec::new(),
             };
             if name.is_empty() {
-                name = explicit_name.unwrap_or_else(|| columns.first().cloned().unwrap_or_default());
+                name =
+                    explicit_name.unwrap_or_else(|| columns.first().cloned().unwrap_or_default());
             }
             let comment = parse_trailing_index_comment(toks, &mut j);
             parsed.indexes.push(IndexMeta {
@@ -726,6 +736,7 @@ fn parse_constraint_item(toks: &[Tok], parsed: &mut ParsedTable) {
                 kind: IndexKind::Unique,
                 columns,
                 comment,
+                size_bytes: None,
             });
         }
         "KEY" | "INDEX" => {
@@ -754,6 +765,7 @@ fn parse_constraint_item(toks: &[Tok], parsed: &mut ParsedTable) {
                 kind: IndexKind::Index,
                 columns,
                 comment,
+                size_bytes: None,
             });
         }
         "FULLTEXT" | "SPATIAL" => {
@@ -782,6 +794,7 @@ fn parse_constraint_item(toks: &[Tok], parsed: &mut ParsedTable) {
                 kind,
                 columns,
                 comment: None,
+                size_bytes: None,
             });
         }
         "FOREIGN" => {
@@ -840,7 +853,12 @@ fn parse_trailing_index_comment(toks: &[Tok], j: &mut usize) -> Option<String> {
 /// Parse `REFERENCES tbl (cols) [MATCH x] [ON DELETE act] [ON UPDATE act]`
 /// starting at token index `j`. The tokenizer drops the `.` separator, so
 /// two adjacent identifiers mean `db`.`table`.
-fn parse_fk_tail(name: Option<String>, columns: Vec<String>, toks: &[Tok], mut j: usize) -> ForeignKeyMeta {
+fn parse_fk_tail(
+    name: Option<String>,
+    columns: Vec<String>,
+    toks: &[Tok],
+    mut j: usize,
+) -> ForeignKeyMeta {
     let mut ref_db: Option<String> = None;
     let mut ref_table = String::new();
 
@@ -1346,7 +1364,11 @@ mod tests {
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"#;
         let t = parse_create_table(sql).unwrap();
         let b = &t.columns[1];
-        assert!(b.generated.as_deref().unwrap_or("").starts_with("GENERATED ALWAYS AS"));
+        assert!(b
+            .generated
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("GENERATED ALWAYS AS"));
         assert!(b.generated.as_deref().unwrap_or("").contains("(a * 2)"));
         assert!(b.generated.as_deref().unwrap_or("").ends_with("VIRTUAL"));
         let c = &t.columns[2];
@@ -1405,7 +1427,10 @@ mod tests {
             .preserved_attrs
             .iter()
             .any(|a| a.contains("CHARACTER SET utf8mb4")));
-        assert!(nick.preserved_attrs.iter().any(|a| a.contains("utf8mb4_bin")));
+        assert!(nick
+            .preserved_attrs
+            .iter()
+            .any(|a| a.contains("utf8mb4_bin")));
 
         assert_eq!(t.options.row_format.as_deref(), Some("DYNAMIC"));
     }

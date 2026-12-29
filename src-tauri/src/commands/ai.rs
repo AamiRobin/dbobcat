@@ -10,9 +10,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::State;
 
-use crate::ai::agent::{
-    self, AgentEvent, AgentRunRequest, AgentRunResult,
-};
+use crate::ai::agent::{self, AgentEvent, AgentRunRequest, AgentRunResult};
 use crate::ai::{self, AiJob, AiJobs, AiProviderConfig, StreamOutcome};
 use crate::connections::manager::ConnectionManager;
 use crate::credentials::CredentialStore;
@@ -57,7 +55,14 @@ pub fn ai_save_key(credentials: State<'_, CredentialStore>, key: String) -> Resu
 pub fn ai_key_status(credentials: State<'_, CredentialStore>) -> Result<AiKeyStatus> {
     Ok(match credentials.get_password(ai::KEY_ENTRY_ID, None)? {
         Some(key) => {
-            let tail: String = key.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+            let tail: String = key
+                .chars()
+                .rev()
+                .take(4)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
             AiKeyStatus {
                 has_key: true,
                 hint: Some(format!("…{tail}")),
@@ -158,8 +163,16 @@ impl agent::ChatProvider for SseProvider<'_> {
         on_text: &'a mut (dyn FnMut(&str) + Send),
     ) -> agent::BoxFuture<'a, Result<StreamOutcome>> {
         Box::pin(async move {
-            ai::stream_completion(self.config, self.key, messages, Some(tools), max_tokens, cancel, on_text)
-                .await
+            ai::stream_completion(
+                self.config,
+                self.key,
+                messages,
+                Some(tools),
+                max_tokens,
+                cancel,
+                on_text,
+            )
+            .await
         })
     }
 }
@@ -185,7 +198,10 @@ pub async fn ai_agent_run(
 ) -> Result<AgentRunResult> {
     let cancel = jobs.register(job_id);
     let key = credentials.get_password(ai::KEY_ENTRY_ID, None)?;
-    let mut provider = SseProvider { config: &config, key: key.as_deref() };
+    let mut provider = SseProvider {
+        config: &config,
+        key: key.as_deref(),
+    };
     let mut backend = agent::ManagerBackend {
         manager: &connections,
         conn_id,

@@ -11,9 +11,9 @@
 //! prove safe is gated behind user confirmation by the agent's policy.
 
 use sqlparser::ast::{Query, Select, SetExpr, Statement, Visit, Visitor};
-use std::ops::ControlFlow;
 use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::parser::Parser;
+use std::ops::ControlFlow;
 
 use crate::connections::dialect::SqlDialect;
 
@@ -87,7 +87,11 @@ pub fn assess(sql: &str, dialect: SqlDialect) -> SqlAssessment {
     if worst == SqlRisk::Unknown && statements.len() == 1 {
         worst = fallback_scan(sql).risk;
     }
-    SqlAssessment { risk: worst, unbounded_write: unbounded, statements: statements.len() }
+    SqlAssessment {
+        risk: worst,
+        unbounded_write: unbounded,
+        statements: statements.len(),
+    }
 }
 
 /// Higher wins when merging several statements.
@@ -107,7 +111,9 @@ fn assess_statement(stmt: &Statement) -> (SqlRisk, bool) {
         Statement::Query(query) => (assess_query(query), false),
 
         // EXPLAIN executes its inner statement only with ANALYZE.
-        Statement::Explain { statement, analyze, .. } => {
+        Statement::Explain {
+            statement, analyze, ..
+        } => {
             if *analyze {
                 (SqlRisk::Write, false)
             } else {
@@ -217,7 +223,11 @@ fn fallback_scan(sql: &str) -> SqlAssessment {
         .unwrap_or("")
         .to_ascii_lowercase();
     if !READ_VERBS.contains(&first.as_str()) {
-        return SqlAssessment { risk: SqlRisk::Unknown, unbounded_write: false, statements: 1 };
+        return SqlAssessment {
+            risk: SqlRisk::Unknown,
+            unbounded_write: false,
+            statements: 1,
+        };
     }
     // Scan word-by-word OUTSIDE string literals for write verbs — covers
     // `WITH x AS (DELETE …)` shapes the parser bailed on, while a quoted
@@ -277,7 +287,11 @@ fn fallback_scan(sql: &str) -> SqlAssessment {
     } else {
         SqlRisk::ReadOnly
     };
-    SqlAssessment { risk, unbounded_write: false, statements: 1 }
+    SqlAssessment {
+        risk,
+        unbounded_write: false,
+        statements: 1,
+    }
 }
 
 const READ_VERBS: [&str; 6] = ["select", "with", "show", "explain", "describe", "desc"];
@@ -304,9 +318,18 @@ mod tests {
 
     #[test]
     fn writes_and_ddl_classify() {
-        assert_eq!(assess_mysql("INSERT INTO t VALUES (1)").risk, SqlRisk::Write);
-        assert_eq!(assess_mysql("UPDATE t SET a = 1 WHERE id = 2").risk, SqlRisk::Write);
-        assert_eq!(assess_mysql("DELETE FROM t WHERE id = 2").risk, SqlRisk::Write);
+        assert_eq!(
+            assess_mysql("INSERT INTO t VALUES (1)").risk,
+            SqlRisk::Write
+        );
+        assert_eq!(
+            assess_mysql("UPDATE t SET a = 1 WHERE id = 2").risk,
+            SqlRisk::Write
+        );
+        assert_eq!(
+            assess_mysql("DELETE FROM t WHERE id = 2").risk,
+            SqlRisk::Write
+        );
         assert_eq!(assess_mysql("DROP TABLE t").risk, SqlRisk::Ddl);
         assert_eq!(assess_mysql("TRUNCATE t").risk, SqlRisk::Ddl);
         assert_eq!(assess_mysql("ALTER TABLE t ADD c int").risk, SqlRisk::Ddl);
@@ -320,7 +343,8 @@ mod tests {
 
     #[test]
     fn nested_cte_writes_are_caught_recursively() {
-        let a = assess_mysql("WITH x AS (WITH y AS (DELETE FROM t) SELECT * FROM y) SELECT * FROM x");
+        let a =
+            assess_mysql("WITH x AS (WITH y AS (DELETE FROM t) SELECT * FROM y) SELECT * FROM x");
         assert_eq!(a.risk, SqlRisk::Write);
     }
 
@@ -330,9 +354,7 @@ mod tests {
         let a = assess_mysql("SELECT * FROM (WITH y AS (DELETE FROM t) SELECT * FROM y) d");
         assert_eq!(a.risk, SqlRisk::Write, "{a:?}");
         // Expression subquery containing a derived-table write.
-        let b = assess_mysql(
-            "SELECT (WITH y AS (DELETE FROM t) SELECT COUNT(*) FROM y) AS n",
-        );
+        let b = assess_mysql("SELECT (WITH y AS (DELETE FROM t) SELECT COUNT(*) FROM y) AS n");
         assert_eq!(b.risk, SqlRisk::Write, "{b:?}");
         // PG data-modifying CTE behind a derived table.
         let c = assess(
@@ -351,7 +373,10 @@ mod tests {
         // Parsed shape: SELECT ... INTO new_table (MySQL + Postgres).
         let b = assess("SELECT * INTO copy_of_users FROM users", SqlDialect::Mysql);
         assert_eq!(b.risk, SqlRisk::Write, "SELECT INTO table: {b:?}");
-        let c = assess("SELECT * INTO copy_of_users FROM users", SqlDialect::Postgres);
+        let c = assess(
+            "SELECT * INTO copy_of_users FROM users",
+            SqlDialect::Postgres,
+        );
         assert_eq!(c.risk, SqlRisk::Write);
         // Session-variable write via INTO @var.
         let d = assess_mysql("SELECT COUNT(*) INTO @c FROM users");
@@ -368,7 +393,10 @@ mod tests {
     #[test]
     fn explain_analyze_executes_and_is_gated() {
         assert!(assess_mysql("EXPLAIN SELECT * FROM t").is_read_only());
-        assert_eq!(assess_mysql("EXPLAIN ANALYZE SELECT * FROM t").risk, SqlRisk::Write);
+        assert_eq!(
+            assess_mysql("EXPLAIN ANALYZE SELECT * FROM t").risk,
+            SqlRisk::Write
+        );
     }
 
     #[test]
@@ -397,7 +425,10 @@ mod tests {
             "SELECT 'a', CONCAT('x \\' ', name) INTO OUTFILE '/tmp/pwn' FROM t",
         ] {
             let a = assess_mysql(sql);
-            assert!(matches!(a.risk, SqlRisk::Write | SqlRisk::Unknown), "{sql} → {a:?}");
+            assert!(
+                matches!(a.risk, SqlRisk::Write | SqlRisk::Unknown),
+                "{sql} → {a:?}"
+            );
         }
     }
 

@@ -22,7 +22,10 @@ import { consumeLaunchIntent } from "@/lib/launch";
 import { readNumberPref, writePref } from "@/lib/ui-prefs";
 import { dispatchAction, useShortcuts } from "@/lib/shortcuts";
 import { installTabPersistence, restoreTabs } from "@/lib/tab-restore";
-import { installConnStatusListener } from "@/stores/connection";
+import {
+  installConnStatusListener,
+  installSessionDatabaseListener,
+} from "@/stores/connection";
 import { log } from "@/stores/log";
 import { useUiStore } from "@/stores/ui";
 import {
@@ -233,6 +236,7 @@ export default function App() {
     const stopLaunchIntents = consumeLaunchIntent();
     const stopConnStatus = installConnStatusListener();
     const stopTxStatus = installTxStatusListener();
+    const stopDbFallback = installSessionDatabaseListener();
     // Window-close gate (Transactions Phase 1): an open transaction must be
     // resolved before the webview goes away. `onCloseRequested` listens via
     // core:event, covered by the `core:default` capability. Errors are
@@ -269,6 +273,7 @@ export default function App() {
       clearTimeout(updateCheckTimer);
       void stopConnStatus.then((fn) => fn());
       void stopTxStatus.then((fn) => fn());
+      void stopDbFallback.then((fn) => fn());
       unlistenClose?.();
       void unlistenMenu.then((fn) => fn());
     };

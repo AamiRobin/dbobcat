@@ -49,9 +49,12 @@ impl McpPolicy {
         (|| -> Result<Self> {
             let raw = std::fs::read(data_dir.join(SETTINGS_FILE))
                 .map_err(|e| AppError::Config(e.to_string()))?;
-            let doc: serde_json::Value = serde_json::from_slice(&raw)
-                .map_err(|e| AppError::Config(e.to_string()))?;
-            let value = doc.get(SETTINGS_KEY).cloned().unwrap_or(serde_json::Value::Null);
+            let doc: serde_json::Value =
+                serde_json::from_slice(&raw).map_err(|e| AppError::Config(e.to_string()))?;
+            let value = doc
+                .get(SETTINGS_KEY)
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
             if value.is_null() {
                 return Ok(Self::closed());
             }
@@ -132,9 +135,7 @@ pub fn inspect_read_only(sql: &str) -> SqlVerdict {
         if lower == "replace" && word.call_like {
             continue; // REPLACE(…) the string function, not the statement
         }
-        return SqlVerdict::Rejected(format!(
-            "read-only policy forbids the keyword {lower:?}"
-        ));
+        return SqlVerdict::Rejected(format!("read-only policy forbids the keyword {lower:?}"));
     }
 
     SqlVerdict::ReadOnly
@@ -168,7 +169,10 @@ fn scan_outside_literals(sql: &str) -> Scan {
 
     fn flush(current: &mut String, words: &mut Vec<Word>) {
         if !current.is_empty() {
-            words.push(Word { text: std::mem::take(current), call_like: false });
+            words.push(Word {
+                text: std::mem::take(current),
+                call_like: false,
+            });
         }
     }
 
@@ -241,7 +245,11 @@ fn scan_outside_literals(sql: &str) -> Scan {
     flush(&mut current, &mut words);
 
     let first_word = words.first().map(|w| w.text.clone()).unwrap_or_default();
-    Scan { first_word, words, multiple_statements: multiple }
+    Scan {
+        first_word,
+        words,
+        multiple_statements: multiple,
+    }
 }
 
 #[cfg(test)]
@@ -287,7 +295,9 @@ mod tests {
     #[test]
     fn smuggled_writes_rejected() {
         // Data-modifying CTE — the classic first-keyword bypass.
-        assert!(rejected("WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x").contains("forbids"));
+        assert!(
+            rejected("WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x").contains("forbids")
+        );
         // SELECT ... INTO OUTFILE writes server-side files.
         assert!(rejected("SELECT * FROM t INTO OUTFILE '/tmp/x'").contains("forbids"));
         // Locking read.

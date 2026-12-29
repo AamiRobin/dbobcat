@@ -15,8 +15,8 @@ pub mod reconnect;
 pub mod schema_cache;
 pub mod script;
 pub mod server_admin;
-pub mod sqlite;
 pub mod sql;
+pub mod sqlite;
 pub mod traits;
 pub mod tx;
 
@@ -144,6 +144,9 @@ pub struct ServerInfo {
 pub struct ConnInfo {
     pub conn_id: u32,
     pub server_info: ServerInfo,
+    /// Session default database the connection opened with (the saved
+    /// session's "Database" field); `None` when the session has none yet.
+    pub database: Option<String>,
 }
 
 /// TLS posture requested by the user for a session.
@@ -304,11 +307,22 @@ pub struct CellAssign {
 
 /// One grid change posted to the backend.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum RowChange {
-    Insert { values: Vec<CellAssign> },
-    Update { pk: Vec<CellAssign>, set: Vec<CellAssign> },
-    Delete { pk: Vec<CellAssign> },
+    Insert {
+        values: Vec<CellAssign>,
+    },
+    Update {
+        pk: Vec<CellAssign>,
+        set: Vec<CellAssign>,
+    },
+    Delete {
+        pk: Vec<CellAssign>,
+    },
 }
 
 /// Request one page of table data. The owning connection is selected by the
@@ -413,7 +427,11 @@ pub struct ResultColumnMeta {
 /// Per-statement outcome of `run_script`. One statement may yield several
 /// outcomes (e.g. a procedure call returning multiple result sets).
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum QueryOutcome {
     /// A result set was returned; rows are fully fetched (capped at
     /// `MAX_SCRIPT_RESULT_ROWS`, see mysql driver).
@@ -494,6 +512,11 @@ pub struct IndexMeta {
     pub columns: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+    /// On-disk size when the server reports it (HeidiSQL 12.21): MySQL/MariaDB
+    /// via `mysql.innodb_index_stats`, PostgreSQL via `pg_relation_size`. Null
+    /// where unavailable — SQLite, non-InnoDB tables, restricted accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
 }
 
 /// One FOREIGN KEY constraint.
@@ -821,10 +844,28 @@ pub struct UserMeta {
     /// `-1` meaning unlimited).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_connections: Option<i64>,
+    /// MySQL `ssl_type`: `ANY` / `X509` / `SPECIFIED` (empty → not set).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssl_type: Option<String>,
+    /// `REQUIRE` certificate attributes (`SPECIFIED` accounts only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssl_cipher: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x509_issuer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x509_subject: Option<String>,
+    /// Length of the stored password hash (never the hash itself) — feeds
+    /// HeidiSQL's account-problem flags. `None` when the server has no
+    /// readable hash column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password_hash_len: Option<u64>,
+    /// MariaDB `is_role` — the account is a role, not a login account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_role: Option<bool>,
 }
 
 /// One privilege scope parsed out of a GRANT statement or the catalogs.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrantScope {
     /// e.g. `SELECT`, `ALL PRIVILEGES` (already upper-cased).
@@ -836,6 +877,43 @@ pub struct GrantScope {
     pub table: Option<String>,
     /// Statement carried `WITH GRANT OPTION`.
     pub grant_option: bool,
+    /// Column-level grant targets (`SELECT (id, name)`); empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<String>,
+    /// ON-clause object type for routine grants (`FUNCTION`/`PROCEDURE`,
+    /// with the routine name in `table`); `None` = table/schema scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_type: Option<String>,
+}
+
+/// One role assignment of an account (HeidiSQL's roles editor row).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleGrant {
+    pub role: String,
+    /// The assignment carries `WITH ADMIN OPTION`.
+    pub admin_option: bool,
+    /// This role is the account's default role (MySQL/MariaDB only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_role: Option<bool>,
+}
+
+/// GRANT/REVOKE one role to/from one account.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleGrantRequest {
+    pub role: String,
+    /// Host part of the granted ROLE (MySQL roles are accounts too);
+    /// `None` lets the server default it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_host: Option<String>,
+    pub user: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub admin_option: bool,
+    #[serde(default)]
+    pub revoke: bool,
 }
 
 /// Everything known about one account's grants: the raw statements (shown
@@ -845,6 +923,9 @@ pub struct GrantScope {
 pub struct GrantDetail {
     pub raw_statements: Vec<String>,
     pub scopes: Vec<GrantScope>,
+    /// `GRANT <role> TO <account>` statements + default-role flags.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub role_grants: Vec<RoleGrant>,
 }
 
 /// One row of the process list (`SHOW PROCESSLIST` / `pg_stat_activity`).
@@ -987,6 +1068,25 @@ pub struct CreateUserRequest {
     pub auth_plugin: Option<String>,
 }
 
+/// `ALTER USER … REQUIRE` clause (MySQL only — PG controls TLS in pg_hba.conf,
+/// not per-role). Mirrors HeidiSQL's SSL combo in the user manager.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RequireSsl {
+    None,
+    Ssl,
+    X509,
+    /// `REQUIRE CIPHER … AND ISSUER … AND SUBJECT …`; empty parts are dropped.
+    Specified {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cipher: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issuer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject: Option<String>,
+    },
+}
+
 /// `ALTER USER/ROLE` payload; every option is independent.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -998,6 +1098,9 @@ pub struct AlterUserRequest {
     /// Switch the MySQL auth plugin (requires a new password too).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_plugin: Option<String>,
+    /// MySQL `REQUIRE` TLS clause; `None` leaves the current setting alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_ssl: Option<RequireSsl>,
     /// Some → ACCOUNT LOCK / UNLOCK (MySQL), NOLOGIN / LOGIN (PG).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<bool>,
@@ -1019,6 +1122,13 @@ pub struct GrantRequest {
     pub db: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<String>,
+    /// Column-level grant (`SELECT (col)`) — needs a table scope (MySQL).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<String>,
+    /// ON-clause object type for routine grants: `FUNCTION`/`PROCEDURE`
+    /// (MySQL only; the routine name rides in `table`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_type: Option<String>,
     pub grant_option: bool,
     /// True → REVOKE instead of GRANT.
     #[serde(default)]

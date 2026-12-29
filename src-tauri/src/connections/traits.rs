@@ -13,8 +13,8 @@ use tokio::sync::mpsc;
 use crate::connections::{
     AlterUserRequest, ApplyChangesRequest, ApplyChangesResult, ColumnMeta, CreateUserRequest,
     DatabaseInfo, DistinctValue, EventMeta, ExecResult, FilterSpec, ForeignKeyMeta, GrantDetail,
-    GrantRequest, ProcessInfo, QueryOutcome, QueryPageRequest, QueryPageResult,
-    ResultColumnMeta, RowValue, RowsChunk, RoutineKind, RoutineMeta, ServerInfo, ServerVariable,
+    GrantRequest, ProcessInfo, QueryOutcome, QueryPageRequest, QueryPageResult, ResultColumnMeta,
+    RoleGrantRequest, RoutineKind, RoutineMeta, RowValue, RowsChunk, ServerInfo, ServerVariable,
     ShowCreateResult, StatusVariable, TableDdl, TableMeta, TableSchemaData, TriggerMeta, UserMeta,
 };
 use crate::error::{AppError, Result};
@@ -35,11 +35,7 @@ pub trait DbConnection: Send {
     async fn list_tables(&mut self, database: &str) -> Result<Vec<TableMeta>>;
 
     /// Column metadata for the tree / designer / grid header.
-    async fn describe_table(
-        &mut self,
-        database: &str,
-        table: &str,
-    ) -> Result<Vec<ColumnMeta>>;
+    async fn describe_table(&mut self, database: &str, table: &str) -> Result<Vec<ColumnMeta>>;
 
     /// Drop any cached column metadata. Called after DDL executes and by the
     /// tree Refresh; drivers that cache must override, the default suits the
@@ -129,16 +125,22 @@ pub trait DbConnection: Send {
         Err(unsupported())
     }
 
+    /// Switch the session's default database so unqualified statements
+    /// resolve against it (object-tree selection, HeidiSQL's active
+    /// database). MySQL runs `USE`; PostgreSQL (one database per
+    /// connection) and SQLite (one file per session) override with their
+    /// own contract — the default stays unsupported.
+    async fn use_database(&mut self, database: &str) -> Result<()> {
+        let _ = database;
+        Err(unsupported())
+    }
+
     // -----------------------------------------------------------------------
     // Object management (Phase 4)
     // -----------------------------------------------------------------------
 
     /// Full table structure from SHOW CREATE TABLE, parsed for the designer.
-    async fn get_table_ddl(
-        &mut self,
-        database: &str,
-        table: &str,
-    ) -> Result<TableDdl> {
+    async fn get_table_ddl(&mut self, database: &str, table: &str) -> Result<TableDdl> {
         let _ = (database, table);
         Err(unsupported())
     }
@@ -178,20 +180,12 @@ pub trait DbConnection: Send {
         Err(unsupported())
     }
 
-    async fn get_trigger_ddl(
-        &mut self,
-        database: &str,
-        name: &str,
-    ) -> Result<ShowCreateResult> {
+    async fn get_trigger_ddl(&mut self, database: &str, name: &str) -> Result<ShowCreateResult> {
         let _ = (database, name);
         Err(unsupported())
     }
 
-    async fn get_view_ddl(
-        &mut self,
-        database: &str,
-        name: &str,
-    ) -> Result<ShowCreateResult> {
+    async fn get_view_ddl(&mut self, database: &str, name: &str) -> Result<ShowCreateResult> {
         let _ = (database, name);
         Err(unsupported())
     }
@@ -202,11 +196,7 @@ pub trait DbConnection: Send {
         Err(unsupported())
     }
 
-    async fn get_event_ddl(
-        &mut self,
-        database: &str,
-        name: &str,
-    ) -> Result<ShowCreateResult> {
+    async fn get_event_ddl(&mut self, database: &str, name: &str) -> Result<ShowCreateResult> {
         let _ = (database, name);
         Err(unsupported())
     }
@@ -304,6 +294,24 @@ pub trait DbConnection: Send {
     /// allowlist before any SQL text is built).
     async fn grant_revoke(&mut self, req: &GrantRequest) -> Result<()> {
         let _ = req;
+        Err(unsupported())
+    }
+
+    /// Assignments of one account: `GRANT <role> TO <account>` statements
+    /// plus default-role flags (MySQL/MariaDB); PG reads pg_auth_members.
+    async fn grant_role(&mut self, req: &RoleGrantRequest) -> Result<()> {
+        let _ = req;
+        Err(unsupported())
+    }
+
+    /// Set or clear the account's default role (`None` clears it).
+    async fn set_default_role(
+        &mut self,
+        user: &str,
+        host: Option<&str>,
+        role: Option<&str>,
+    ) -> Result<()> {
+        let _ = (user, host, role);
         Err(unsupported())
     }
 
