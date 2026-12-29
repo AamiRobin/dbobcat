@@ -72,6 +72,10 @@ interface ChangesetsState {
   byTab: Record<string, GridChangeset>;
   /** Reverse-chronological undo ops per tab (newest last, capped). */
   history: Record<string, UndoOp[]>;
+  /** Source of `n<i>` insert-row ids. In the store so tests can reset it
+   *  together with the rest — a module-level counter leaked across test
+   *  files sharing one process and made ids order-dependent. */
+  insertSeq: number;
   /** Replace one cell's pending value (or remove the edit when reverting). */
   setUpdate: (tabId: string, rowIndex: number, colIndex: number, value: RowValue) => void;
   removeUpdate: (tabId: string, rowIndex: number, colIndex: number) => void;
@@ -113,12 +117,12 @@ function record(
   return { history: { ...state.history, [tabId]: next } };
 }
 
-let insertSeq = 0;
-
 export const useChangesetStore = create<ChangesetsState>((set, get) => ({
   byTab: {},
 
   history: {},
+
+  insertSeq: 0,
 
   setUpdate: (tabId, rowIndex, colIndex, value) =>
     set((state) => {
@@ -152,14 +156,18 @@ export const useChangesetStore = create<ChangesetsState>((set, get) => ({
     }),
 
   addInsertRow: (tabId, values) => {
-    const id = `n${++insertSeq}`;
-    set((state) => ({
-      ...mutate(state, tabId, (cs) => ({
-        ...cs,
-        inserts: [...cs.inserts, { id, values: values ?? {} }],
-      })),
-      ...record(state, tabId, { k: "insert", id }),
-    }));
+    let id = "";
+    set((state) => {
+      id = `n${state.insertSeq + 1}`;
+      return {
+        insertSeq: state.insertSeq + 1,
+        ...mutate(state, tabId, (cs) => ({
+          ...cs,
+          inserts: [...cs.inserts, { id, values: values ?? {} }],
+        })),
+        ...record(state, tabId, { k: "insert", id }),
+      };
+    });
     return id;
   },
 

@@ -11,7 +11,9 @@ const T = "tab1";
 
 /** Fresh store per test: no cross-test history or changeset bleed. */
 beforeEach(() => {
-  useChangesetStore.setState({ byTab: {}, history: {} });
+  // insertSeq rides in the store so ids start at n1 per test regardless of
+  // which other test files ran first in this process.
+  useChangesetStore.setState({ byTab: {}, history: {}, insertSeq: 0 });
 });
 
 function cs() {

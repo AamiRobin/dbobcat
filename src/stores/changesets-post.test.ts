@@ -12,7 +12,7 @@ import type { ColumnMeta, RowValue } from "@/types/ipc";
 const T = "tab1";
 
 beforeEach(() => {
-  useChangesetStore.setState({ byTab: {}, history: {} });
+  useChangesetStore.setState({ byTab: {}, history: {}, insertSeq: 0 });
 });
 
 /** ColumnMeta stub — buildPostPlan only reads `name`. */
