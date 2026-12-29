@@ -41,6 +41,9 @@ jobs:
 
       - name: Install bun (frontend build tooling)
         uses: oven-sh/setup-bun@v2
+        with:
+          # Same drift as ci.yml — see the comment there.
+          bun-version: 1.4.4
 
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
