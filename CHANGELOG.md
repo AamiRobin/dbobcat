@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.13] — 2026-12-29
+
 ### Added
 
 - **Index sizes in the table designer** — HeidiSQL 12.21 parity: each
